@@ -40,7 +40,25 @@ static const char *move_error_code(MotorResultCode r) {
     if (r == MOTOR_ERR_LIMIT) {
         return "LIMIT";
     }
+    if (r == MOTOR_ERR_COUNTER_CHANGED) {
+        return "COUNTER_CHANGED";
+    }
     return motor_error_code();
+}
+
+/* Human-readable rejection message for a move result, preserving the per-cause
+ * messages of the JSON wire contract. */
+static const char *move_error_message(MotorResultCode r) {
+    switch (r) {
+    case MOTOR_ERR_HARDWARE_ERROR:
+        return "focuser in error state";
+    case MOTOR_ERR_BUSY:
+        return "focuser busy";
+    case MOTOR_ERR_COUNTER_CHANGED:
+        return "counter changed since the move was computed";
+    default:
+        return "move rejected";
+    }
 }
 
 /* Delayed reboot: the handler returns and the response is flushed before this. */
@@ -114,21 +132,11 @@ static void handle_move(const char *req, uint32_t id, const char *session,
         return;
     }
 
-    MotorsState ms = motors_current_state();
-
-    if (motors_status_is_error(ms.status)) {
-        emit_err(out, cap, "action", id, session, motor_error_code(),
-                 "focuser in error state");
-        return;
-    }
-    if (motors_status_is_busy(ms.status)) {
-        emit_err(out, cap, "action", id, session, "BUSY",
-                 "focuser busy");
-        return;
-    }
-    if (has_expected && expected != ms.position) {
-        emit_err(out, cap, "action", id, session, "COUNTER_CHANGED",
-                 "counter changed since the move was computed");
+    int64_t position = 0;
+    MotorResultCode r = motors_move_by(delta, expected, has_expected, &position);
+    if (r != MOTOR_OK) {
+        emit_err(out, cap, "action", id, session, move_error_code(r),
+                 move_error_message(r));
         return;
     }
 
@@ -136,24 +144,17 @@ static void handle_move(const char *req, uint32_t id, const char *session,
         emit_ok(out, cap, "action", id, session,
                 "\"op_id\":\"\",\"status\":\"idle\",\"is_moving\":false,"
                 "\"counter_steps\":%lld,\"target_counter\":%lld",
-                (long long) ms.position, (long long) ms.position);
+                (long long) position, (long long) position);
         return;
     }
 
-    MotorResultCode r = motors_move_by(delta);
-    if (r != MOTOR_OK) {
-        emit_err(out, cap, "action", id, session, move_error_code(r),
-                 "move rejected");
-        return;
-    }
-
-    proto_operation_start(ms.position, ms.position + delta);
+    proto_operation_start(position, position + delta);
     ProtoOperation op = proto_operation_get();
 
     emit_ok(out, cap, "action", id, session,
             "\"op_id\":\"%s\",\"status\":\"running\",\"is_moving\":true,"
             "\"counter_steps\":%lld,\"target_counter\":%lld",
-            op.op_id, (long long) ms.position, (long long) op.target_counter);
+            op.op_id, (long long) position, (long long) op.target_counter);
     return;
 }
 

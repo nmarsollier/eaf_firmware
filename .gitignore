@@ -88,3 +88,7 @@ cmake-build-release/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Host test executables
+test/host/test_motors
+test/host/test_motors_ubsan

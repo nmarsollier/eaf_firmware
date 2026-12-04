@@ -15,6 +15,16 @@
 
 static const char *TAG = "MOTORS_MOTION_TASK";
 
+#ifdef MOTORS_TEST_HOOK
+/* Test-only hook (host build): fired between the reservation check and the
+ * QUEUED→MOVING transition, to exercise the cancellation race. */
+void (*motors_test_hook_before_moving)(void) = NULL;
+
+/* Test-only hook (host build): fired once, after the first emitted batch, to
+ * exercise a cancellation that lands mid-motion. */
+void (*motors_test_hook_mid_motion)(void) = NULL;
+#endif
+
 #define MOTION_TASK_STACK_WORDS 4096  /* 16 KB */
 #define MOTION_TASK_PRIORITY    23
 
@@ -61,9 +71,16 @@ static int64_t read_position(void) {
     return pos;
 }
 
-static void add_position(int64_t delta) {
+static void add_position(int64_t delta, uint32_t epoch) {
     portENTER_CRITICAL(&motors_state_lock);
-    motors_state.position += delta;
+    /* Account physically emitted steps only while the reference is still the
+     * one this batch was reserved against: counter_valid covers a power loss,
+     * and the reference epoch covers a recover/reference redeclaration that
+     * landed while the RMT transmission was pending. A normal STOP keeps both,
+     * so its partial steps are still accounted. */
+    if (motors_state.counter_valid && motors_reference_epoch == epoch) {
+        motors_state.position += delta;
+    }
     portEXIT_CRITICAL(&motors_state_lock);
 }
 
@@ -74,13 +91,17 @@ static void add_position(int64_t delta) {
  * RMT_MEM_BLOCK_SYMBOLS. Returns false if a STOP landed mid-emission.
  */
 static bool emit_steps(uint32_t period_ticks, uint32_t count,
-                       MotorDirection dir, uint32_t generation)
+                       MotorDirection dir, uint32_t generation,
+                       uint32_t reference_epoch)
 {
-    rmt_symbol_word_t symbols[RMT_MEM_BLOCK_SYMBOLS];
+    /* Motion-task-owned static buffer: it never expires, so a latched RMT
+     * failure cannot leave a dead caller buffer referenced by the driver. The
+     * motion task is the sole user, so no concurrent access. */
+    static rmt_symbol_word_t symbols[RMT_MEM_BLOCK_SYMBOLS];
     int64_t sign = (dir == MOTOR_DIRECTION_POSITIVE) ? 1 : -1;
 
     while (count > 0) {
-        if (generation != motors_stop_generation) {
+        if (generation != motors_generation_get()) {
             return false;  /* aborted by a STOP */
         }
 
@@ -93,17 +114,25 @@ static bool emit_steps(uint32_t period_ticks, uint32_t count,
             return false;
         }
 
-        add_position(sign * (int64_t) n);
+        add_position(sign * (int64_t) n, reference_epoch);
         count -= n;
+
+#ifdef MOTORS_TEST_HOOK
+        if (motors_test_hook_mid_motion != NULL) {
+            void (*hook)(void) = motors_test_hook_mid_motion;
+            motors_test_hook_mid_motion = NULL;  /* fire once */
+            hook();
+        }
+#endif
     }
     return true;
 }
 
 /* ── Move execution ────────────────────────────────────────── */
 
-static void run_move(int64_t target, uint32_t generation)
+static void run_move(int64_t target, uint32_t generation, uint32_t reference_epoch)
 {
-    if (generation != motors_stop_generation) {
+    if (generation != motors_generation_get()) {
         return;  /* aborted before the move started */
     }
 
@@ -121,7 +150,19 @@ static void run_move(int64_t target, uint32_t generation)
     uint32_t steps = (uint32_t)(distance > 0 ? distance : -distance);
 
     motors_hw_set_direction(dir);
-    motors_transition_moving();
+
+#ifdef MOTORS_TEST_HOOK
+    if (motors_test_hook_before_moving != NULL) {
+        motors_test_hook_before_moving();
+    }
+#endif
+
+    /* The QUEUED→MOVING transition is conditional on the reservation generation
+     * and current state: a stale command must never overwrite ERROR/DISABLED or
+     * a newer reservation. */
+    if (!motors_transition_moving(generation)) {
+        return;  /* a STOP/error/disable intervened — emit nothing */
+    }
 
     uint32_t n_accel = accel_step_count();
     if (steps < 2 * n_accel) {
@@ -132,14 +173,14 @@ static void run_move(int64_t target, uint32_t generation)
     for (uint32_t done = 0; done < n_accel; done += RAMP_BATCH) {
         uint32_t n = n_accel - done < RAMP_BATCH ? n_accel - done : RAMP_BATCH;
         uint32_t speed = ramp_speed_up(done + n / 2, n_accel);
-        if (!emit_steps(speed_to_period_ticks(speed), n, dir, generation)) {
+        if (!emit_steps(speed_to_period_ticks(speed), n, dir, generation, reference_epoch)) {
             return;
         }
     }
 
     /* Cruise. */
     uint32_t cruise = steps - 2 * n_accel;
-    if (!emit_steps(speed_to_period_ticks(MOTORS_MAX_SPEED_HZ), cruise, dir, generation)) {
+    if (!emit_steps(speed_to_period_ticks(MOTORS_MAX_SPEED_HZ), cruise, dir, generation, reference_epoch)) {
         return;
     }
 
@@ -147,7 +188,7 @@ static void run_move(int64_t target, uint32_t generation)
     for (uint32_t done = 0; done < n_accel; done += RAMP_BATCH) {
         uint32_t n = n_accel - done < RAMP_BATCH ? n_accel - done : RAMP_BATCH;
         uint32_t speed = ramp_speed_down(done + n / 2, n_accel);
-        if (!emit_steps(speed_to_period_ticks(speed), n, dir, generation)) {
+        if (!emit_steps(speed_to_period_ticks(speed), n, dir, generation, reference_epoch)) {
             return;
         }
     }
@@ -155,36 +196,40 @@ static void run_move(int64_t target, uint32_t generation)
 
 /* ── Task loop ─────────────────────────────────────────────── */
 
+/* Process the next queued command: run it if its reservation is still current,
+ * otherwise skip it, then release the reservation. `wait` selects a blocking
+ * (motion task) or non-blocking (host test) dequeue. Shared by the real task and
+ * the host test so both exercise the same production path. */
+static bool motors_motion_process(TickType_t wait) {
+    MotionCommand cmd;
+    if (xQueueReceive(motion_cmd_queue, &cmd, wait) != pdTRUE) {
+        return false;
+    }
+
+    /* Hold the idle token while a command is in flight, so a concurrent
+     * motors_stop() blocks until this task settles and returns to READY. */
+    xSemaphoreTake(motors_idle_sem, portMAX_DELAY);
+
+    /* A command invalidated by a STOP/error that landed after it was reserved
+     * is skipped without running. */
+    if (cmd.generation == motors_generation_get()) {
+        run_move(cmd.target_steps, cmd.generation, cmd.reference_epoch);
+    }
+
+    /* Release only this command's reservation: a move that completed, aborted
+     * or was discarded returns to READY, but a newer reservation (a later
+     * generation) is left untouched. A hardware fault (ERROR) is left
+     * untouched. */
+    motors_transition_release(cmd.generation);
+
+    xSemaphoreGive(motors_idle_sem);
+    return true;
+}
+
 static void motion_task(void *arg) {
     (void) arg;
-
     while (true) {
-        MotionCommand cmd;
-        if (xQueueReceive(motion_cmd_queue, &cmd, portMAX_DELAY) != pdTRUE) {
-            continue;
-        }
-
-        /* Hold the idle token while a command is in flight, so a concurrent
-         * motors_stop() blocks until this task settles and returns to READY. */
-        xSemaphoreTake(motors_idle_sem, portMAX_DELAY);
-
-        /* A command invalidated by a STOP that landed after enqueue is skipped
-         * without running; both paths settle to READY below. */
-        if (cmd.generation == motors_stop_generation) {
-            int64_t target = cmd.target_steps;
-            if (cmd.relative) {
-                target = read_position() + cmd.target_steps;
-            }
-            run_move(target, cmd.generation);
-        }
-
-        /* Writer of the READY transition: a move that completed, was aborted,
-         * discarded, or was a no-op all settle here as READY (a discarded
-         * command otherwise leaves QUEUED behind). A hardware fault (ERROR) is
-         * left untouched. */
-        motors_transition_settle();
-
-        xSemaphoreGive(motors_idle_sem);
+        (void) motors_motion_process(portMAX_DELAY);
     }
 }
 
@@ -197,3 +242,12 @@ esp_err_t motors_motion_task_init(void) {
     }
     return ESP_OK;
 }
+
+#ifdef MOTORS_TEST_HOOK
+/* Test-only (host build): process one queued command without blocking so a host
+ * test can drive the motion task deterministically. Returns false when the
+ * queue is empty. */
+bool motors_motion_process_one(void) {
+    return motors_motion_process(0);
+}
+#endif

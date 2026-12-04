@@ -46,10 +46,16 @@ enable/disable toggle).
 LED behaviour: the onboard RGB LED is green when healthy and green-beacons on a
 missing 12 V rail or a TMC driver fault.
 
-One physical button is wired (push-to-GND on GPIO 8): focuser enable/disable toggle.
+One physical button is wired (push-to-GND on `BUTTON_FOCUSER_ENABLE_GPIO`, GPIO 4):
+focuser enable/disable toggle.
 
-Pending: events/extended session, `config/set` with persistence, and the Go gateway.
-Contract in `main/proto/README.md`.
+Pending: events/extended session, `config/set` with persistence, the Go gateway,
+and the PROTO01 CSV migration (planned — see `docs/PROTO01_SPECIFICATION.md`; the
+firmware still speaks the JSON protocol).
+
+Contracts are documented in `main/proto/README.md` (implemented JSON wire protocol)
+and `main/motors/README.md` (motor subsystem — state machine, synchronization,
+reservation and fault handling).
 
 ## General rules
 

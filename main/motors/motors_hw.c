@@ -13,6 +13,10 @@
 #include "driver/gpio.h"
 #include "esp_err.h"
 
+/* Set once GPIO/DIR/EN are configured; gates hw access so a partial init
+ * failure never drives unconfigured pins. */
+static bool s_hw_ready = false;
+
 esp_err_t motors_hw_init(void) {
     gpio_config_t config = {
         .pin_bit_mask = (1ULL << TMC_DIR_GPIO) | (1ULL << TMC_EN_GPIO),
@@ -26,17 +30,33 @@ esp_err_t motors_hw_init(void) {
         return err;
     }
 
+    /* Mark ready before driving the pin so the initial enable is not
+     * suppressed by the guard. */
+    s_hw_ready = true;
     motors_hw_set_enabled(true);
     return ESP_OK;
 }
 
 void motors_hw_set_direction(MotorDirection direction) {
+    if (!s_hw_ready) {
+        return;
+    }
     /* Direct connection: HIGH = positive, LOW = negative. The physical
      * sign is arbitrary — swap motor wires to flip it. */
     gpio_set_level(TMC_DIR_GPIO, direction == MOTOR_DIRECTION_POSITIVE ? 1 : 0);
 }
 
 void motors_hw_set_enabled(bool enabled) {
+    if (!s_hw_ready) {
+        return;
+    }
     /* EN is active-low: LOW = enabled, HIGH = disabled. */
     gpio_set_level(TMC_EN_GPIO, enabled ? 0 : 1);
 }
+
+#ifdef MOTORS_TEST_HOOK
+/* Test-only (host build): reset the ready flag to simulate a fresh init state. */
+void motors_hw_reset_ready_for_test(void) {
+    s_hw_ready = false;
+}
+#endif

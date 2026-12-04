@@ -1,8 +1,9 @@
 /* Motors - motors_stop.c
  *
- * Purpose: stop all motor movement. Clears the command queue, invalidates
- * in-flight motion via the stop generation, then waits for the motion task to
- * settle — which brings the focuser back to READY with the final counter.
+ * Purpose: stop all motor movement. Atomically admits STOPPING (blocking new
+ * reservations) and bumps the stop generation, clears the command queue, then
+ * waits for the motion task to settle before publishing READY (or staying
+ * DISABLED if disabled).
  */
 #include "motors_internal.h"
 
@@ -10,20 +11,21 @@
 
 static const char *TAG = "MOTORS_STOP";
 
-MotorResultCode motors_stop(void) {
-    /* ERROR is unrecoverable — never transition out of it. */
-    if (motors_status_is_error(motors_state.status)) {
+MotorResultCode motors_stop_locked(void) {
+    /* STOP never transitions out of ERROR: a recoverable power fault is cleared
+     * only by power return, and a latched fault only by reboot. */
+    if (motors_status_is_error(motors_status_get())) {
         return MOTOR_ERR_HARDWARE_ERROR;
     }
 
-    motors_stop_generation++;
+    /* Atomically invalidate the current reservation and admit STOPPING, so a
+     * MOVE cannot be admitted between the generation bump and the settle. */
+    motors_transition_stopping();
     motors_queue_clear();
 
-    /* Wait for the motion task to settle. The idle token is held while the
-     * task is mid-move and given back (with a READY transition) when it
-     * settles, so taking it — unconditionally — blocks exactly until the task
-     * is idle, even if the STOP landed just as a move was starting. The RMT
-     * transmit timeout is 5 s, so wait a little longer to guarantee the settle. */
+    /* Wait for the motion task to settle: the idle token is held while the task
+     * is mid-move, so taking it blocks until the previous batch is emitted and
+     * its position is accounted. */
     if (xSemaphoreTake(motors_idle_sem, pdMS_TO_TICKS(5500)) != pdTRUE) {
         ESP_LOGE(TAG, "motion task did not settle within 5.5 s");
         motors_enter_hardware_fault();
@@ -31,13 +33,21 @@ MotorResultCode motors_stop(void) {
     }
     xSemaphoreGive(motors_idle_sem);
 
-    /* A queued command was cleared above and the in-flight move (if any) has
-     * settled, so the axis returns to READY — unless a fault latched during
-     * settle. A DISABLED axis stays DISABLED (stop never re-enables it). */
-    if (motors_status_is_error(motors_state.status)) {
+    /* Publish READY only after the motion has settled. */
+    motors_transition_stop_done();
+
+    if (motors_status_is_error(motors_status_get())) {
         return MOTOR_ERR_HARDWARE_ERROR;
     }
-    motors_transition_settle();
 
     return MOTOR_OK;
+}
+
+MotorResultCode motors_stop(void) {
+    if (!motors_control_lock()) {
+        return MOTOR_ERR_HARDWARE_ERROR;
+    }
+    MotorResultCode r = motors_stop_locked();
+    motors_control_unlock();
+    return r;
 }

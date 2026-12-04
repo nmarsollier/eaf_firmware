@@ -57,8 +57,9 @@ The autofocus is the main function of this circuit.
 - A NEMA 11 is connected with pulleys to the focuser's 1:10 reduction wheel via a GT2
   belt.
 - The exact reduction and movement per step are not yet calibrated.
-- Motion uses STEP/DIR over RMT with a trapezoidal acceleration ramp
-  (`move_to`, `move_by`, `stop`), driven by the TMC2209.
+- Motion uses STEP/DIR over RMT with a trapezoidal acceleration ramp, driven by
+  the TMC2209. The motor subsystem contract (state machine, synchronization,
+  reservation, cancellation and fault handling) is in `main/motors/README.md`.
 - EN, STEP and DIR go straight to GPIOs. EN is toggled from the local enable/disable
   button or from the Go UI (`control / focuser / enabled`). Focuser state is shown on
   an LED.

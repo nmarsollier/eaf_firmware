@@ -5,7 +5,8 @@
  * One FIFO RMT TX channel drives the STEP pin. Each symbol is a HIGH pulse
  * (rising edge = one step) followed by an idle LOW spanning the rest of the
  * step period. The motion task varies the period between batches to build
- * the acceleration ramp; transmission is synchronous (block until done).
+ * the acceleration ramp; rmt_transmit is asynchronous, and the task blocks on
+ * a done semaphore until the peripheral finishes the transaction.
  *
  * RMT resolution: 2 MHz (0.5 µs/tick). Much simpler than the mount: no DMA,
  * no double-buffering, no channel recreation.
@@ -147,6 +148,14 @@ esp_err_t motors_rmt_transmit(const rmt_symbol_word_t *symbols, uint32_t count)
 
     if (xSemaphoreTake(s_done_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
         ESP_LOGW(TAG, "transmit done timeout");
+        /* The peripheral did not complete. Stop the channel so a pending
+         * transaction can no longer reference the (now-dead) caller buffer. */
+        esp_err_t disable_err = rmt_disable(s_channel);
+        if (disable_err != ESP_OK) {
+            /* Best effort: the latched hardware fault requires a reboot, which
+             * re-initialises the RMT channel and discards the stale descriptor. */
+            ESP_LOGE(TAG, "rmt_disable after timeout: %s", esp_err_to_name(disable_err));
+        }
         return ESP_ERR_TIMEOUT;
     }
     return ESP_OK;

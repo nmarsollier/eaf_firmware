@@ -4,6 +4,11 @@ Serial contract between the PC (Go gateway) and the focuser's ESP32-S3. It uses 
 unified transport and identifies itself through the `capabilities` handshake
 (`device_type="accessories"`, `device_id="eaf"`, `proto=2`).
 
+This document describes the **currently implemented** JSON protocol. The planned
+migration to a positional CSV protocol (PROTO01) is specified separately in
+[`docs/PROTO01_SPECIFICATION.md`](../../docs/PROTO01_SPECIFICATION.md) and is **not**
+implemented yet.
+
 ## Transport and framing
 
 - USB CDC-ACM (TinyUSB), a single serial port.
@@ -77,6 +82,16 @@ instead of the session/data envelope.
 | `control / focuser / enabled` | `params.value` (`true`/`false`) → `motors_set_enabled`. |
 | `control / device / session_open`, `heartbeat` | Minimal, no real lease enforcement. |
 
+**Compatibility placeholders.** Some response fields are constant values reserved
+for future hardware/diagnostics and never change: `state/focuser` `speed_steps_s`
+(0.0), `enabled_command` (true), `guard.enabled` (true), `last_error` (null) and
+the `driver` detail (`last_read_ms`, `overtemp_warning`, `overtemp_shutdown`,
+`short_a`, `short_b`, `open_load_a`, `open_load_b`); plus `state/buttons`
+`local_focus_active` (false) and `last_input_change_ms` (0), and the
+`state/operation` timestamps (`started_ms`/`ended_ms` 0, `error` null). `enabled`
+reports the **enable intent** (the `motors_is_enabled` flag), not the physical EN
+pin — during a fault the intent may be `true` while the driver is held disabled.
+
 ## Error codes (strings)
 
 `INVALID_ARGUMENT`, `BUSY`, `COUNTER_CHANGED`, `DRIVER_FAULT`,
@@ -84,14 +99,20 @@ instead of the session/data envelope.
 
 ## State error model
 
-Every `state/<target>` response carries `ok:true` and a `data.error` field that
-reports the subsystem's own condition:
+A `state` request **always answers** — a driver fault is returned as data, never
+as a hang or a fabricated reading. Fault reporting is per target:
 
-- `null` — healthy.
-- `"DRIVER_FAULT"` — the TMC2209 is not initialised; the focuser cannot move.
-
-A `state` request **always answers**: a driver fault is returned as an error state,
-never as a hang or a fabricated reading.
+- `state/focuser` — `error` is `"DRIVER_FAULT"` when the focuser is in the ERROR
+  state, otherwise `null`.
+- `state/device` — reports the fault in `faults[]` (no `error` field): a single
+  `DRIVER_FAULT` entry when the focuser is in ERROR or the TMC is not initialised.
+  The metadata is simplified: `fault_id` `"f1"`, `subsystem` `"focuser"`,
+  `message` `"TMC2209 not initialised"`, `first_ms` `0`, `active` `true`, and
+  `latched` **always** `true` — the JSON protocol does not distinguish a
+  recoverable power fault from a latched hardware fault (the planned PROTO01 CSV
+  `fault` code will).
+- `state/buttons` — no error field.
+- `state/operation` — `error` is always `null` (constant placeholder).
 
 ## Position reference and soft limits
 

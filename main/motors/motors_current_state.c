@@ -18,6 +18,14 @@ MotorsState motors_current_state(void) {
     return copy;
 }
 
+MotorsStatus motors_status_get(void) {
+    MotorsStatus status;
+    portENTER_CRITICAL(&motors_state_lock);
+    status = motors_state.status;
+    portEXIT_CRITICAL(&motors_state_lock);
+    return status;
+}
+
 const char *motors_status_to_string(MotorsStatus status) {
     switch (status) {
         case MOTORS_STATUS_DISABLED:
@@ -28,6 +36,8 @@ const char *motors_status_to_string(MotorsStatus status) {
             return "queued";
         case MOTORS_STATUS_MOVING:
             return "moving";
+        case MOTORS_STATUS_STOPPING:
+            return "stopping";
         case MOTORS_STATUS_ERROR:
             return "error";
         default:
@@ -40,5 +50,6 @@ bool motors_status_is_error(MotorsStatus status) {
 }
 
 bool motors_status_is_busy(MotorsStatus status) {
-    return status == MOTORS_STATUS_QUEUED || status == MOTORS_STATUS_MOVING;
+    return status == MOTORS_STATUS_QUEUED || status == MOTORS_STATUS_MOVING
+        || status == MOTORS_STATUS_STOPPING;
 }

@@ -1,109 +1,138 @@
-# Motor paso a paso YEJMKJ NEMA 11
+# Motors — focuser motor subsystem
 
-Fuente: [Publicación de Amazon](https://www.amazon.com/dp/B0FHHSVXQ7)  
-ASIN: B0FHHSVXQ7
+Authoritative description of the focuser motor layer. The C source is the source
+of truth for behaviour; this document summarises the design and its invariants.
 
-Motor paso a paso bipolar de dos fases. Los siguientes valores corresponden a las especificaciones publicadas por el vendedor.
+## State machine
 
-## Especificaciones técnicas
+| From | To | Trigger | Effect |
+|---|---|---|---|
+| DISABLED | READY | enable | re-declares the reference, bumps the reference epoch |
+| READY | QUEUED | reserve | valid move (not error/busy/disabled, counter matches) |
+| QUEUED | MOVING | motion task starts | generation-guarded |
+| QUEUED / MOVING | READY | release | move done / aborted / skipped; generation-guarded |
+| READY / QUEUED / MOVING | STOPPING | STOP admitted | bumps the stop generation |
+| STOPPING | READY | stop done | after the motion task settles |
+| READY / QUEUED / MOVING | DISABLED | disable | bumps the stop generation; `counter_valid` = false |
+| any | ERROR | power loss / hardware fault | bumps the stop generation; `counter_valid` = false |
+| ERROR | READY | power return (enable intent true) | re-declares the reference, bumps the reference epoch |
+| ERROR | DISABLED | power return (enable intent false) | `counter_valid` stays false |
 
-| Parámetro | Valor |
-|---|---|
-| Marca | YEJMKJ |
-| Formato | NEMA 11 |
-| Tipo | Paso a paso bipolar |
-| Fases | 2 |
-| Conductores | 4 |
-| Paso angular | 1,8° |
-| Resolución | 200 pasos/vuelta |
-| Torque de retención | 8 N·cm = 0,08 N·m ≈ 0,816 kgf·cm |
-| Corriente nominal | 0,8 A |
-| Resistencia de fase | 6,1 Ω |
-| Inductancia | 4,2 mH ±20 % |
-| Inercia del rotor | Aproximadamente 8,5 g·cm² |
-| Dimensiones del cuerpo | 28 × 28 × 30,8 mm |
-| Diámetro del eje | 5 mm |
-| Longitud del eje | 20 ±0,5 mm |
-| Longitud del plano del eje tipo D | 15 mm |
-| Separación de montaje | 23 mm |
-| Peso | 115 g |
-| Longitud del cable | 1 m |
+Statuses: `DISABLED` (EN released, no motion), `READY` (accepts a move),
+`QUEUED` (reserved, waiting for the motion task), `MOVING` (executing),
+`STOPPING` (cancelling; admission blocked), `ERROR` (recoverable power loss or
+latched hardware fault).
 
-## Conexionado
+- `MOTORS_STATUS_STOPPING` is a transient state: entered atomically with the stop
+  generation bump, it blocks new reservations until the motion task settles and
+  the STOP publishes `READY`.
+- `ERROR` is **not** exclusively unrecoverable: an external 12 V power loss is
+  recoverable (power return re-initialises the TMC and re-declares the
+  reference); a hardware fault (`motors_enter_hardware_fault`) is latched until
+  reboot.
 
-| Bobina | Terminal | Color |
-|---|---|---|
-| A | A+ | Negro |
-| A | A− | Verde |
-| B | B+ | Rojo |
-| B | B− | Azul |
+## Synchronization
 
-## Condiciones ambientales y aislamiento
+Two primitives, always acquired in the order **control mutex → state spinlock**
+and never the reverse:
 
-| Parámetro | Valor |
-|---|---|
-| Temperatura ambiente de operación | −20 a +50 °C |
-| Humedad relativa | 15–95 % |
-| Elevación térmica máxima | 80 K |
-| Clase de aislamiento | B, 130 °C |
-| Resistencia de aislamiento | ≥100 MΩ |
-| Rigidez dieléctrica | 500 V CA durante 1 minuto |
+1. **control mutex** (`motors_control_mutex`, a FreeRTOS mutex) — serialises the
+   complete control operations: STOP, ENABLE, DISABLE and power recovery. It is
+   held across the blocking settle wait (the motion task's idle token), so it
+   must be a mutex, not the spinlock.
+2. **`motors_state_lock`** (spinlock) — guards `MotorsState` (`status`,
+   `position`, `counter_valid`, `reservation_generation`) and the shared flags
+   (`s_enabled`, `s_hardware_fault`, `s_power_ok`). Short critical sections only;
+   no blocking, no FreeRTOS calls inside.
 
-## Alimentación y velocidad
+The motion task never takes the control mutex, so a control operation waiting on
+it cannot deadlock.
 
-La sección general de la marca recomienda:
+Ownership:
 
-- Alimentación: 12–24 V CC mediante un controlador con limitación de corriente.
-- Velocidad: 0–600 rpm.
+- `s_enabled`, `s_hardware_fault`, `s_power_ok` — read/written under
+  `motors_state_lock` (getters take the lock; `motors_has_hardware_fault_locked`
+  is the lock-held variant).
+- `s_power_fault` — owned by `motors_update_power` (under the control mutex) plus
+  boot-time init.
+- `motors_stop_generation`, `motors_reference_epoch` — read/written under
+  `motors_state_lock`.
 
-Estas recomendaciones son generales. La publicación no presenta una curva torque–velocidad específica que garantice ese rango bajo carga.
+## Reservation ownership, generations and epochs
 
-No conectar directamente las bobinas a 12–24 V sin regulación de corriente.
+- **Reservation** (`motors_transition_reserve`) atomically checks error/busy,
+  the expected counter, the zero-delta no-op and disabled, then transitions
+  READY→QUEUED under `motors_state_lock`, capturing the **stop generation**, the
+  **reference epoch** and the **position** into the command.
+- **Stop generation** (`motors_stop_generation`) increments on STOP, DISABLE and ERROR
+  admission; a command is valid only while its generation matches. The release
+  and the QUEUED→MOVING transition are generation-guarded, so a stale command can
+  never overwrite ERROR/DISABLED or a newer reservation.
+- **Reservation generation** (`reservation_generation` in `MotorsState`) records
+  which generation the current reservation belongs to, so a settle/release can
+  verify it is releasing the reservation it means to.
+- **Reference epoch** (`motors_reference_epoch`) increments only on reference
+  re-declaration (enable and power recovery). `add_position` accounts emitted
+  steps only while `counter_valid` is set **and** the command's reference epoch is
+  unchanged — a normal STOP keeps its partial-step accounting, while an obsolete
+  motion cannot modify a newly re-declared reference.
 
-## Cálculos derivados
+## Motion
 
-Estos valores son cálculos a partir de las especificaciones, no prestaciones adicionales garantizadas por el fabricante.
+- **`expected_counter` is validated atomically** with the reservation (in
+  `motors_transition_reserve`), returning `MOTOR_ERR_COUNTER_CHANGED` when it
+  does not match the reserved position.
+- **Absolute targets** — the command stores the absolute destination computed
+  from the reserved position; the motion task does not re-derive a relative
+  target at execution. The relative delta is guarded against int64 overflow
+  (`|delta| ≤ UINT32_MAX`).
+- **Soft limits** — the destination must lie in `[min_counter, max_counter]`
+  (`MOTORS_REFERENCE_POSITION ∓ MOTORS_MAX_TRAVEL_STEPS`), enforced at enqueue.
 
-### Tensión resistiva de una bobina
+## STOP, ENABLE/DISABLE and counter validity
 
-V = I × R = 0,8 A × 6,1 Ω = 4,88 V
+- **STOP** admits `STOPPING` (bumping the generation) before clearing the queue,
+  then waits for the motion task's idle token and publishes `READY`. It stays
+  `DISABLED` if the axis was disabled; a settle timeout latches a hardware fault.
+- **ENABLE/DISABLE** are serialised by the control mutex. Disabling admits
+  `DISABLED` before releasing torque (so no MOVE can be admitted mid-disable) and
+  then stops the motion task. Enabling re-declares the reference
+  (`position = MOTORS_REFERENCE_POSITION`, `counter_valid = true`) and bumps the
+  reference epoch; it does **not** restore torque while a latched hardware fault
+  is present.
+- **`counter_valid`** is true at boot and after enable (and after a power recovery
+  to READY); false after disable, power loss, a recovery to DISABLED, or a
+  hardware fault (the reference is no longer trustworthy).
 
-Esta tensión no debe confundirse con la alimentación del controlador.
+## Power faults and hardware faults
 
-### Disipación resistiva
+- **Recoverable power fault** — `motors_update_power(false)` →
+  `motors_enter_error_state` admits ERROR without latching. On power return the
+  TMC is re-initialised; the axis recovers to READY (re-declaring the reference)
+  only when the enable intent is true, otherwise to DISABLED with `counter_valid`
+  still false.
+- **Latched hardware fault** — `motors_enter_hardware_fault` atomically sets the
+  latch, bumps the generation, admits ERROR, clears `counter_valid`, releases
+  torque (EN high), and is never cleared by recovery (only reboot). Recovery
+  checks the latch atomically under `motors_state_lock`.
 
-Por bobina, a 0,8 A:
+## GPIO initialization and RMT
 
-P = I² × R = 0,8² × 6,1 ≈ 3,90 W
+- **`s_hw_ready`** gates `motors_hw_set_enabled`/`motors_hw_set_direction`; it is
+  set only after `gpio_config` succeeds, so a partial init failure never drives
+  unconfigured pins. The initial enable is performed after the guard is set.
+- **RMT buffer** — the STEP symbol buffer is a motion-task-owned `static`, so it
+  never expires. On a 5 s done-semaphore timeout, `motors_rmt_transmit` calls
+  `rmt_disable()` (and logs a disable failure) before returning `ESP_ERR_TIMEOUT`,
+  which the motion task turns into a latched hardware fault.
 
-Con ambas bobinas simultáneamente a esa corriente:
+## Safety invariants
 
-P_total ≈ 7,81 W
-
-Es disipación térmica en los bobinados, no potencia mecánica de salida. El valor real depende de cómo el controlador excite las fases.
-
-### Resolución con microstepping
-
-Ejemplo con un controlador configurado a 1/16 de paso:
-
-- 200 × 16 = 3.200 micropasos/vuelta.
-- 1,8° / 16 = 0,1125° nominales por micropaso.
-
-La subdivisión en micropasos no garantiza una precisión mecánica equivalente.
-
-## Interpretación del torque
-
-El torque de retención de 0,08 N·m corresponde al motor energizado y detenido.
-
-No debe interpretarse como torque disponible a cualquier velocidad. Para dimensionar una aplicación en movimiento hace falta la curva torque–velocidad.
-
-## Información no confirmada
-
-No encontré una ficha técnica independiente del fabricante que confirme:
-
-- Curva torque–velocidad.
-- Precisión angular.
-- Cargas radiales y axiales admisibles.
-- Rosca y profundidad de los agujeros de montaje.
-- Grado de protección IP.
-- Vida útil.
+1. READY implies no motion is pending and the counter is accounted.
+2. No MOVE admission during STOP (STOPPING), disable or recovery.
+3. Physical enable and logical status agree after a completed control operation
+   (and a latched fault holds the driver disabled).
+4. Old motion cannot modify a new reference (reference epoch + `counter_valid`).
+5. A latched hardware fault cannot be cleared by recovery.
+6. No spinlock is held across a blocking call; the motion task can finish while a
+   control operation waits on it.

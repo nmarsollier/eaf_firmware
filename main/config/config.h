@@ -38,8 +38,7 @@
  * Focuser motion profile (tunable).
  * ========================================================================= */
 
-/* Cruise step rate (steps/s). Position is counted in STEP pulses
- * (8 per full step, TMC MRES=8). Exact steps/mm is TBD — calibrate later. */
+/* Cruise step rate (steps/s). */
 #define MOTORS_MAX_SPEED_HZ     1000
 
 /* Step rate at the start/end of the acceleration ramp (steps/s). */

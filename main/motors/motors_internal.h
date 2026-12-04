@@ -26,11 +26,14 @@
  * ========================================================================= */
 
 typedef struct {
-    int64_t target_steps;   /* absolute target, or relative delta when `relative` */
-    bool relative;          /* true → target_steps is a delta from current */
-    /* Stop epoch captured at enqueue — a command whose epoch is stale
-     * (a STOP landed after it was enqueued) is discarded at execution. */
+    int64_t target_steps;      /* absolute target position (computed at reservation) */
+    /* Stop epoch captured at reservation — a command whose epoch is stale
+     * (a STOP/error landed after it was reserved) is discarded at execution. */
     uint32_t generation;
+    /* Reference epoch captured at reservation — a reference redeclaration
+     * (enable/recover) after the reservation invalidates this command's position
+     * updates. */
+    uint32_t reference_epoch;
 } MotionCommand;
 
 /* Queue handle — created by motors_queue_init(), shared across the module. */
@@ -42,14 +45,28 @@ extern QueueHandle_t motion_cmd_queue;
  * then give it back, returning with the final counter. */
 extern SemaphoreHandle_t motors_idle_sem;
 
-/* Stop epoch — incremented on every stop so queued commands can be
- * invalidated. Monotonic uint32. */
-extern volatile uint32_t motors_stop_generation;
+/* Stop epoch — incremented on every stop/disable/error so reserved commands can
+ * be invalidated. Monotonic uint32, guarded by motors_state_lock (access only via
+ * motors_generation_get/bump, or directly inside a motors_state_lock critical
+ * section). */
+extern uint32_t motors_stop_generation;
+
+/* Read the current stop epoch under motors_state_lock. */
+uint32_t motors_generation_get(void);
+
+/* Increment the stop epoch under motors_state_lock (invalidates reservations). */
+void motors_generation_bump(void);
+
+/* Reference epoch — incremented only on reference re-declaration (enable /
+ * power recovery). Guarded by motors_state_lock. */
+extern uint32_t motors_reference_epoch;
 
 /* Spinlock guarding the int64_t position counter and status. */
 extern portMUX_TYPE motors_state_lock;
 
-/* Send a MotionCommand to the back of the queue (FIFO). */
+/* Send a MotionCommand to the back of the queue (FIFO). The caller must have
+ * already stamped `cmd->generation` (captured at reservation); this function
+ * does not re-stamp it. */
 bool motors_queue_put(MotionCommand *cmd);
 
 /* Atomically discard every command in the queue. */
@@ -112,16 +129,64 @@ extern MotorsState motors_state;
 /* Status transitions — the single owner of motors_state.status. Every command
  * source (move, stop, enable/disable, power, error) routes its status change
  * through these (motors_transition.c). */
-MotorResultCode motors_transition_reserve(void);
-void motors_transition_moving(void);
-void motors_transition_settle(void);
+
+/* Result of an atomic motion reservation: whether the axis was reserved, and
+ * the stop epoch and position captured under the lock at reservation time. */
+typedef struct {
+    bool reserved;           /* true when READY→QUEUED happened */
+    uint32_t generation;     /* stop epoch at reservation (valid iff reserved) */
+    uint32_t reference_epoch;/* reference epoch at reservation (valid iff reserved) */
+    int64_t position;        /* position at reservation (valid iff reserved) */
+} MotorReservation;
+
+/* Atomically reserve the axis for a move: checks error/busy, the expected
+ * counter, the zero-delta no-op, and disabled — all under motors_state_lock —
+ * then transitions READY→QUEUED and captures the epoch/position. */
+MotorResultCode motors_transition_reserve(int64_t expected_counter,
+                                          bool has_expected,
+                                          bool zero_delta,
+                                          MotorReservation *out);
+
+/* Release a reservation (QUEUED/MOVING → READY) only if it is still the one
+ * made for `generation`; a STOP/error in between leaves a newer reservation
+ * untouched. */
+void motors_transition_release(uint32_t generation);
+void motors_transition_stopping(void);
+void motors_transition_stop_done(void);
+
+bool motors_transition_moving(uint32_t generation);
 void motors_transition_disable(void);
 void motors_transition_enable(void);
 void motors_transition_error(void);
 void motors_transition_recover(bool enabled);
 
+/* Read the current status under motors_state_lock (motors_current_state.c). */
+MotorsStatus motors_status_get(void);
+
+/* Read the latched hardware fault assuming motors_state_lock is already held
+ * (motors_error.c). */
+bool motors_has_hardware_fault_locked(void);
+
+/* Create the control-operation serialization mutex (motors_enable.c). */
+esp_err_t motors_control_init(void);
+bool motors_control_lock(void);
+void motors_control_unlock(void);
+
+/* The STOP body without acquiring the control mutex (for disable, which already
+ * holds it). */
+MotorResultCode motors_stop_locked(void);
+
 /* Hardware-fault latch — set by motors_init() failure paths. */
 void motors_enter_hardware_fault(void);
+
+/* Test-only hooks (defined only in the host test build). */
+#ifdef MOTORS_TEST_HOOK
+extern void (*motors_test_hook)(void);
+extern void (*motors_test_hook_before_moving)(void);
+extern void (*motors_test_hook_mid_motion)(void);
+bool motors_motion_process_one(void);
+void motors_hw_reset_ready_for_test(void);
+#endif
 
 /* Mark the current ERROR as a recoverable power fault so a later power-on
  * re-initialises the driver (motors_power.c). */

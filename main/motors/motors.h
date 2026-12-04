@@ -8,10 +8,10 @@
 /*
  * Focuser motor subsystem — the single stepper axis driven by the TMC2209.
  *
- * Position is an int64_t absolute STEP-pulse counter (8 per full step,
- * TMC MRES=8). It is always relative to a reference that is re-declared on
- * boot and on every disable→enable (MOTORS_REFERENCE_POSITION), and bounded by
- * soft limits MOTORS_MAX_TRAVEL_STEPS on either side of that reference.
+ * Position is an int64_t absolute STEP-pulse counter (MICROSTEPS, 16, per full
+ * step). It is always relative to a reference that is re-declared on boot and on
+ * every disable→enable (MOTORS_REFERENCE_POSITION), and bounded by soft limits
+ * MOTORS_MAX_TRAVEL_STEPS on either side of that reference.
  */
 
 typedef enum {
@@ -23,7 +23,10 @@ typedef enum {
     MOTORS_STATUS_QUEUED,
     /* Executing a move to a target position. */
     MOTORS_STATUS_MOVING,
-    /* Unrecoverable hardware error (TMC init failed). Only reboot clears it. */
+    /* A STOP is in progress (cancelling); admission is blocked until READY. */
+    MOTORS_STATUS_STOPPING,
+    /* Error state — recoverable (external power loss) or latched (hardware
+     * fault). The latched case is cleared only by reboot. */
     MOTORS_STATUS_ERROR
 } MotorsStatus;
 
@@ -32,7 +35,8 @@ typedef enum {
     MOTOR_ERR_HARDWARE_ERROR,
     MOTOR_ERR_BUSY,
     MOTOR_ERR_DISABLED,
-    MOTOR_ERR_LIMIT
+    MOTOR_ERR_LIMIT,
+    MOTOR_ERR_COUNTER_CHANGED
 } MotorResultCode;
 
 /*
@@ -43,6 +47,10 @@ typedef struct {
     int64_t position;      /* absolute STEP-pulse counter */
     bool counter_valid;    /* false when the reference has been lost */
     MotorsStatus status;
+    /* Stop epoch of the pending reservation (0 when READY/DISABLED/ERROR). Lets
+     * a settle/release verify it is releasing the reservation it means to, so an
+     * earlier STOP never alters a newer reservation. */
+    uint32_t reservation_generation;
 } MotorsState;
 
 /*
@@ -53,8 +61,10 @@ typedef struct {
 esp_err_t motors_init(void);
 
 /*
- * Put the motors subsystem into the unrecoverable ERROR state: aborts any
- * in-flight motion and sets MOTORS_STATUS_ERROR.
+ * Put the motors subsystem into the recoverable ERROR state (external power
+ * loss / TMC silent): aborts any in-flight motion and sets MOTORS_STATUS_ERROR.
+ * Recovery re-declares the reference on power return. For the latched hardware
+ * fault, use motors_enter_hardware_fault().
  */
 void motors_enter_error_state(void);
 
@@ -75,11 +85,20 @@ MotorsState motors_current_state(void);
  * outside the soft limits, MOTOR_ERR_HARDWARE_ERROR in ERROR. */
 MotorResultCode motors_move_to(int64_t position);
 
-/* Move by a relative number of steps. Returns MOTOR_ERR_LIMIT if the resulting
- * position would be outside the soft limits. */
-MotorResultCode motors_move_by(int64_t steps);
+/* Move by a relative number of steps, guarded by an expected counter so a
+ * focuser moved by a local button (or a re-declared reference) between the
+ * caller's read and this call is detected instead of applying the move to a
+ * stale position. Returns MOTOR_ERR_COUNTER_CHANGED when `expected_counter`
+ * does not match the current position, MOTOR_ERR_LIMIT when the resulting
+ * position would be outside the soft limits. On MOTOR_OK, *position_out
+ * receives the position captured atomically with the reservation (the current
+ * position for a zero-delta move). */
+MotorResultCode motors_move_by(int64_t steps, int64_t expected_counter,
+                               bool has_expected, int64_t *position_out);
 
-/* Stop the current motion and return to READY. */
+/* Stop the current motion and settle. Returns to READY on success; stays
+ * DISABLED if disabled, or returns MOTOR_ERR_HARDWARE_ERROR if the settle
+ * times out (latching a hardware fault) or the axis is already in ERROR. */
 MotorResultCode motors_stop(void);
 
 /* Soft-limit bounds: the positions the axis may not move past. */
@@ -98,10 +117,12 @@ bool motors_is_enabled(void);
 
 const char *motors_status_to_string(MotorsStatus status);
 
-/* True if `status` is the fatal error state (motor fault). */
+/* True if `status` is the error state (recoverable power loss or latched
+ * hardware fault). */
 bool motors_status_is_error(MotorsStatus status);
 
-/* True while a move is pending or in progress (QUEUED or MOVING). */
+/* True while a move is pending or in progress, or a STOP is cancelling
+ * (QUEUED, MOVING or STOPPING). */
 bool motors_status_is_busy(MotorsStatus status);
 
 /* True if a latched hardware fault occurred (e.g. TMC init failed). */

@@ -13,11 +13,13 @@
 
 static const char *TAG = "MOTORS_POWER";
 
-/* Cached power state, from the last TMC probe. */
+/* Cached power state, from the last TMC probe. Written under motors_state_lock;
+ * read via motors_has_power() under the same lock. */
 static bool s_power_ok = true;
 
-/* True when the current ERROR was caused by a power loss (recoverable),
- * as opposed to a hardware fault (unrecoverable). */
+/* True when the current ERROR was caused by a power loss (recoverable), as
+ * opposed to a hardware fault (unrecoverable). Owned by motors_update_power
+ * (under the control mutex) and boot-time init. */
 static bool s_power_fault = false;
 
 void motors_mark_power_fault(void) {
@@ -25,11 +27,25 @@ void motors_mark_power_fault(void) {
 }
 
 bool motors_has_power(void) {
-    return s_power_ok;
+    bool power;
+    portENTER_CRITICAL(&motors_state_lock);
+    power = s_power_ok;
+    portEXIT_CRITICAL(&motors_state_lock);
+    return power;
 }
 
+/* A power loss admits ERROR and clears counter_valid atomically with the
+ * generation bump (motors_transition_error); the motion task's add_position only
+ * accounts steps while counter_valid is set. So a recover / reference
+ * redeclaration is never followed by a stale position update from an invalidated
+ * motion. */
 void motors_update_power(bool power_ok) {
+    if (!motors_control_lock()) {
+        return;
+    }
+    portENTER_CRITICAL(&motors_state_lock);
     s_power_ok = power_ok;
+    portEXIT_CRITICAL(&motors_state_lock);
 
     if (!power_ok) {
         if (!s_power_fault) {
@@ -37,21 +53,32 @@ void motors_update_power(bool power_ok) {
         }
         motors_enter_error_state();
         s_power_fault = true;
+        motors_control_unlock();
         return;
     }
 
     if (!s_power_fault) {
+        motors_control_unlock();
         return;  /* power was already on — nothing to do */
     }
 
-    /* Power returned — re-initialise the TMC2209, whose registers were lost
-     * while the driver was unpowered. */
     s_power_fault = false;
 
     if (motors_has_hardware_fault()) {
         ESP_LOGI(TAG, "external power restored — hardware fault persists");
+        motors_control_unlock();
         return;
     }
+
+    /* Wait for the motion task to finish any obsolete RMT batch before
+     * re-enabling the driver and re-declaring the reference. */
+    if (xSemaphoreTake(motors_idle_sem, pdMS_TO_TICKS(5500)) != pdTRUE) {
+        ESP_LOGE(TAG, "motion task did not settle before recovery");
+        motors_enter_hardware_fault();
+        motors_control_unlock();
+        return;
+    }
+    xSemaphoreGive(motors_idle_sem);
 
     if (tmc2209_reinit() == ESP_OK) {
         ESP_LOGI(TAG, "external power restored");
@@ -64,4 +91,5 @@ void motors_update_power(bool power_ok) {
         ESP_LOGE(TAG, "external power restored but TMC re-init failed — hardware fault");
         motors_enter_hardware_fault();
     }
+    motors_control_unlock();
 }

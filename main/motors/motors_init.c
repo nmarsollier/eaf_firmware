@@ -30,6 +30,12 @@ portMUX_TYPE motors_state_lock = portMUX_INITIALIZER_UNLOCKED;
 SemaphoreHandle_t motors_idle_sem = NULL;
 
 esp_err_t motors_init(void) {
+    if (motors_control_init() != ESP_OK) {
+        ESP_LOGE(TAG, "motors_control_init failed");
+        motors_enter_hardware_fault();
+        return ESP_ERR_NO_MEM;
+    }
+
     esp_err_t err = motors_hw_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "motors_hw_init: %s", esp_err_to_name(err));
