@@ -1,13 +1,19 @@
-/* Proto — proto_frame.c — length-prefixed JSON framing and resynchronisation.
+/* Proto — proto_frame.c — CSV line framing over the CDC byte stream.
  *
- * A frame is a 4-byte little-endian length followed by that many bytes of
- * UTF-8 JSON.  USB CDC-ACM is reliable (CRC + retransmission at the transport
- * layer), so there is no application CRC; the only corruption source left is a
- * partial read or a version mismatch, which the length sanity check plus the
- * '{' … '}' brace check recover from by dropping one byte and rescanning.
+ * The frame parser assembles LF-terminated lines incrementally (a USB read is
+ * never a message boundary), drops CR immediately before LF, and delivers the
+ * buffered prefix of a failed line so the dispatcher can still correlate by
+ * cmd/id before discarding the rest.  A partial line idle past
+ * PROTO_RX_STUCK_US is abandoned so its continuation is never read as a new
+ * command.  No new tasks: this runs in the existing CDC RX callback.
  *
- * Frames are drained incrementally as bytes arrive so a large frame followed by
- * the start of another never overflows the buffer and loses the first one.
+ * The parser and the session are owned by the single RX task.  The connection
+ * (DTR) transitions are detected by the TinyUSB task, which bumps a generation
+ * counter; the RX task applies the transition (invoking the connection
+ * callback) and tags each received chunk with the generation captured at the
+ * read.  A line or response whose generation no longer matches the current
+ * connection is dropped, so bytes and responses never leak across a
+ * disconnect/reconnect.
  */
 #include "proto_internal.h"
 
@@ -19,112 +25,107 @@
 
 static const char *TAG = "PROTO_FRAME";
 
-/* Drop a partial frame that fails to complete within this window.  A truncated
- * length prefix with a plausible value would otherwise leave the parser waiting
- * for bytes that never arrive. */
+/* Drop a partial line that fails to complete within this window. */
 #define PROTO_RX_STUCK_US 1000000
 
-/* Static RX buffer (no heap): a full frame plus its length prefix. */
-static uint8_t s_rx[PROTO_MAX_FRAME + 4];
-static size_t s_rx_len;
-static int64_t s_rx_progress_us;   /* last time the buffer made progress */
+static proto_line_parser_t s_parser;
+static int64_t s_progress_us;
 
-/* Reset requested by the TinyUSB task (host reconnect). The RX task is the sole
- * owner of s_rx_len; the reset is posted as a flag and applied at the top of
- * proto_feed(), never concurrently with proto_drain(). */
-static volatile bool s_rx_reset_pending;
+/* The connection generation of the chunk currently being dispatched, captured
+ * at the FIFO read and passed in by proto_feed. */
+static uint32_t s_dispatch_generation;
 
-static uint32_t read_le32(const uint8_t *p) {
-    return (uint32_t) p[0] |
-           ((uint32_t) p[1] << 8) |
-           ((uint32_t) p[2] << 16) |
-           ((uint32_t) p[3] << 24);
-}
+#ifdef PROTO_TEST_HOOK
+/* Fired at the top of every line emit (before the generation check) so a host
+ * test can inject a deterministic disconnect between two lines of one chunk. */
+void (*proto_test_hook)(void) = NULL;
+#endif
 
-static void dispatch_body(const uint8_t *body, size_t len) {
-    char buf[PROTO_MAX_FRAME + 1];
-    if (len >= sizeof(buf)) {
+/* Called by proto_line_feed for each complete or failed line. */
+static void proto_on_line(const char *line, bool valid) {
+#ifdef PROTO_TEST_HOOK
+    if (proto_test_hook != NULL) {
+        proto_test_hook();
+    }
+#endif
+    /* A connection transition since the chunk was read makes this line stale:
+     * drop it rather than dispatch it into the new session. */
+    if (!proto_dispatch_current()) {
         return;
     }
-    memcpy(buf, body, len);
-    buf[len] = '\0';
-    proto_dispatch(buf);
-}
-
-/* Drain every complete frame currently held in s_rx, front to back. */
-static void proto_drain(void) {
-    while (s_rx_len >= 4) {
-        uint32_t body_len = read_le32(s_rx);
-        if (body_len == 0 || body_len > PROTO_MAX_FRAME) {
-            /* Not a plausible length — drop a byte and rescan. */
-            memmove(s_rx, s_rx + 1, s_rx_len - 1);
-            s_rx_len--;
-            continue;
-        }
-
-        if (s_rx_len < 4 + body_len) {
-            break;   /* frame incomplete, wait for more bytes */
-        }
-
-        if (s_rx[4] == '{' && s_rx[4 + body_len - 1] == '}') {
-            dispatch_body(&s_rx[4], body_len);
-        }
-
-        size_t total = 4 + body_len;
-        memmove(s_rx, s_rx + total, s_rx_len - total);
-        s_rx_len -= total;
+    if (valid) {
+        proto_dispatch_line(line);
+    } else {
+        proto_dispatch_malformed(line);
     }
 }
 
-void proto_feed(const uint8_t *data, size_t len) {
-    /* Apply a reset requested from the TinyUSB task (host reconnect). Only the
-     * RX task mutates s_rx_len, so the reset is posted as a flag and applied
-     * here — never concurrently with proto_drain(). */
-    if (s_rx_reset_pending) {
-        s_rx_reset_pending = false;
-        s_rx_len = 0;
-    }
+void proto_feed(const uint8_t *data, size_t len, uint32_t generation) {
+    s_dispatch_generation = generation;
 
-    /* A partial frame that has been idle past the timeout is stuck (a bogus
-     * length) — drop it so the next bytes can resynchronise. */
-    if (s_rx_len > 0 && (esp_timer_get_time() - s_rx_progress_us) > PROTO_RX_STUCK_US) {
-        s_rx_len = 0;
+    /* A partial line idle past the window is stuck — revoke authorization if its
+     * prefix identifies a malformed HANDSHAKE, then abandon it so the rest of it
+     * is discarded up to the next LF, never interpreted as a new command. */
+    if (s_parser.len > 0
+        && (esp_timer_get_time() - s_progress_us) > PROTO_RX_STUCK_US) {
+        proto_dispatch_abandon(s_parser.buf, s_parser.len);
+        proto_line_abandon(&s_parser);
     }
+    s_progress_us = esp_timer_get_time();
 
-    for (size_t i = 0; i < len; i++) {
-        if (s_rx_len >= sizeof(s_rx)) {
-            /* Full but no complete frame drained — drop a byte and rescan. */
-            memmove(s_rx, s_rx + 1, s_rx_len - 1);
-            s_rx_len--;
-        }
-        s_rx[s_rx_len++] = data[i];
-        s_rx_progress_us = esp_timer_get_time();
-        proto_drain();
-    }
+    proto_line_feed(&s_parser, data, len, proto_on_line);
 }
 
-/* Drop any half-received frame.  Called from the TinyUSB task on host reconnect
- * so a frame split across the old and new sessions cannot be completed by the
- * new bytes.  It only posts the request; the RX task applies it. */
+/* Reset the line parser, dropping any half-received line.  Called from the RX
+ * task (the connection callback) on host reconnect so a line split across the
+ * old and new sessions cannot be completed by the new bytes. */
 void proto_frame_reset(void) {
-    s_rx_reset_pending = true;
+    proto_line_reset(&s_parser);
 }
 
-void proto_send_body(const char *body) {
-    size_t len = strlen(body);
-    if (len == 0 || len > PROTO_MAX_FRAME) {
-        ESP_LOGW(TAG, "refusing to send %u-byte body", (unsigned) len);
+/* True while the connection generation is unchanged since the current chunk was
+ * read — i.e. no disconnect/reconnect landed mid-dispatch. */
+bool proto_dispatch_current(void) {
+    return usb_cdc_connection_generation() == s_dispatch_generation;
+}
+
+void proto_send_line(const char *line) {
+    if (line == NULL) {
+        return;
+    }
+    size_t len = strlen(line);
+    if (len == 0 || len > PROTO_MAX_LINE) {
+        ESP_LOGW(TAG, "refusing to send %u-byte line", (unsigned) len);
         return;
     }
 
-    uint8_t frame[PROTO_MAX_FRAME + 4];
-    frame[0] = (uint8_t) (len & 0xFF);
-    frame[1] = (uint8_t) ((len >> 8) & 0xFF);
-    frame[2] = (uint8_t) ((len >> 16) & 0xFF);
-    frame[3] = (uint8_t) ((len >> 24) & 0xFF);
-    memcpy(frame + 4, body, len);
-
-    if (!usb_cdc_send(frame, 4 + len)) {
-        ESP_LOGW(TAG, "failed to queue %u-byte frame", (unsigned) (4 + len));
+    char buf[PROTO_MAX_LINE + 2];
+    memcpy(buf, line, len);
+    buf[len] = '\n';
+    if (!usb_cdc_send((const uint8_t *) buf, len + 1, s_dispatch_generation)) {
+        ESP_LOGW(TAG, "failed to queue %u-byte line", (unsigned) (len + 1));
     }
+}
+
+void proto_send_result(uint32_t cmd, uint32_t id, uint8_t result) {
+    char buf[PROTO_RESPONSE_BUF_SIZE];
+    proto_csv_writer_t w;
+    proto_csv_writer_init(&w, buf, sizeof(buf));
+    proto_csv_writer_append(&w, "%lu,%lu,%u",
+                            (unsigned long) cmd, (unsigned long) id,
+                            (unsigned) result);
+    proto_send_writer(&w);
+}
+
+void proto_send_writer(proto_csv_writer_t *w) {
+    if (w->overflow) {
+        ESP_LOGW(TAG, "refusing to send an over-long response");
+        return;
+    }
+    /* A connection transition landed while the handler ran: drop the response
+     * rather than transmit it into the new session's byte stream. */
+    if (!proto_dispatch_current()) {
+        return;
+    }
+    proto_send_line(w->buf);
 }

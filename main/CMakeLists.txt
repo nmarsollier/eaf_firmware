@@ -40,15 +40,14 @@ if(CONFIG_TINYUSB_CDC_ENABLED)
 
                 "proto/proto_init.c"
                 "proto/proto_frame.c"
-                "proto/proto_json.c"
+                "proto/proto_line.c"
+                "proto/proto_csv.c"
                 "proto/proto_dispatch.c"
                 "proto/proto_session.c"
                 "proto/proto_operation.c"
                 "proto/proto_capabilities.c"
                 "proto/proto_state.c"
                 "proto/proto_action.c"
-                "proto/proto_config.c"
-                "proto/proto_control.c"
         )
 endif()
 

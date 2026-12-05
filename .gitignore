@@ -92,3 +92,9 @@ __pycache__/
 # Host test executables
 test/host/test_motors
 test/host/test_motors_ubsan
+test/proto_unit/test_proto
+test/proto_unit/test_dispatch
+test/proto_unit/test_proto_ubsan
+test/proto_unit/test_dispatch_ubsan
+test/transport_unit/test_transport
+test/transport_unit/test_transport_ubsan

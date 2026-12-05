@@ -3,14 +3,14 @@
 /*
  * Focuser protocol — public entry point.
  *
- * The protocol is a length-prefixed JSON message stream carried over the
- * USB CDC-ACM transport (proto=2, role="accessories"). It exposes the focuser
- * and its accessories (fan, environment, vibration, buttons) so a desktop app
- * translates them into ASCOM Alpaca and a UI. See README.md in this folder for
- * the wire contract.
+ * The protocol is a positional CSV line protocol (one message per LF-terminated
+ * line) carried over the USB CDC-ACM transport.  It exposes the focuser as a
+ * fixed catalog of numeric commands so a desktop application can translate them
+ * into ASCOM Alpaca and a UI.  See docs/PROTO01_SPECIFICATION.md for the wire
+ * contract.
  *
  * proto_init() must be called after usb_cdc_init(): it wires the CDC receive
- * stream to the frame parser.
+ * stream to the line parser.
  */
 void proto_init(void);
 

@@ -9,11 +9,22 @@
 #include "tinyusb.h"
 #include "tinyusb_cdc_acm.h"
 #include "tinyusb_default_config.h"
+#include "class/cdc/cdc_device.h"   /* tud_cdc_n_read_flush */
 
 static const char *TAG = "USB_CDC_INIT";
 
 static usb_cdc_conn_fn s_conn_fn;
 static void *s_conn_arg;
+
+/* Connection state, guarded by usb_cdc_conn_lock. */
+portMUX_TYPE usb_cdc_conn_lock = portMUX_INITIALIZER_UNLOCKED;
+uint32_t usb_cdc_conn_generation;
+bool usb_cdc_conn_connected;
+bool usb_cdc_conn_disconnect_pending;
+bool usb_cdc_conn_reconnect_pending;
+
+/* The connection generation last applied by the RX task.  RX-task-owned. */
+static uint32_t s_applied_generation;
 
 /* CDC_EVENT_RX callback — runs in the TinyUSB task context.  It only posts
  * the semaphore so the RX task wakes and drains the FIFO; no CDC API is called
@@ -26,23 +37,102 @@ static void usb_cdc_rx_event(int itf, cdcacm_event_t *event) {
     }
 }
 
-/* CDC_EVENT_LINE_STATE_CHANGED — the host opened or closed the serial port. */
+/* CDC_EVENT_LINE_STATE_CHANGED — the host opened or closed the serial port.
+ * Runs in the TinyUSB task: it only records the transition and wakes the RX
+ * task, which applies it (and clears the TX FIFO on reconnect). */
 static void usb_cdc_line_state(int itf, cdcacm_event_t *event) {
     (void) itf;
-    bool dtr = event->line_state_changed_data.dtr;
-    if (dtr) {
-        /* Host opened the port — drop any half-sent frame left from a previous
-         * failed session before the new session's first byte goes out. */
-        usb_cdc_tx_reset();
+    usb_cdc_conn_transition(event->line_state_changed_data.dtr);
+}
+
+void usb_cdc_conn_transition(bool dtr) {
+    portENTER_CRITICAL(&usb_cdc_conn_lock);
+    if (dtr != usb_cdc_conn_connected) {
+        usb_cdc_conn_connected = dtr;
+        usb_cdc_conn_generation++;
+        /* Record the direction so a coalesced disconnect/reconnect still gets
+         * both cleanups when the RX task applies the transition. */
+        if (dtr) {
+            usb_cdc_conn_reconnect_pending = true;
+        } else {
+            usb_cdc_conn_disconnect_pending = true;
+        }
     }
-    if (s_conn_fn != NULL) {
-        s_conn_fn(dtr, s_conn_arg);
+    portEXIT_CRITICAL(&usb_cdc_conn_lock);
+    if (usb_cdc_rx_sem != NULL) {
+        xSemaphoreGive(usb_cdc_rx_sem);
     }
+}
+
+void usb_cdc_conn_reset(void) {
+    portENTER_CRITICAL(&usb_cdc_conn_lock);
+    usb_cdc_conn_generation = 0;
+    usb_cdc_conn_connected = false;
+    usb_cdc_conn_disconnect_pending = false;
+    usb_cdc_conn_reconnect_pending = false;
+    portEXIT_CRITICAL(&usb_cdc_conn_lock);
+    s_applied_generation = 0;
 }
 
 void usb_cdc_set_conn_callback(usb_cdc_conn_fn cb, void *arg) {
     s_conn_fn = cb;
     s_conn_arg = arg;
+}
+
+uint32_t usb_cdc_connection_generation(void) {
+    uint32_t gen;
+    portENTER_CRITICAL(&usb_cdc_conn_lock);
+    gen = usb_cdc_conn_generation;
+    portEXIT_CRITICAL(&usb_cdc_conn_lock);
+    return gen;
+}
+
+bool usb_cdc_conn_current(uint32_t generation) {
+    bool ok;
+    portENTER_CRITICAL(&usb_cdc_conn_lock);
+    ok = usb_cdc_conn_connected && (usb_cdc_conn_generation == generation);
+    portEXIT_CRITICAL(&usb_cdc_conn_lock);
+    return ok;
+}
+
+/* Apply pending connection transitions, in the RX task, and return the
+ * generation the session/parser now corresponds to.  A transition may be a
+ * disconnect, a reconnect, or both since the last apply; each gets its own
+ * cleanup (RX flush on disconnect, TX reset on reconnect), and the protocol
+ * callback resets both the session and the parser. */
+uint32_t usb_cdc_apply_conn_change(void) {
+    uint32_t gen;
+    bool connected;
+    bool disconnect_pending;
+    bool reconnect_pending;
+    portENTER_CRITICAL(&usb_cdc_conn_lock);
+    gen = usb_cdc_conn_generation;
+    connected = usb_cdc_conn_connected;
+    disconnect_pending = usb_cdc_conn_disconnect_pending;
+    reconnect_pending = usb_cdc_conn_reconnect_pending;
+    usb_cdc_conn_disconnect_pending = false;
+    usb_cdc_conn_reconnect_pending = false;
+    portEXIT_CRITICAL(&usb_cdc_conn_lock);
+
+    if (gen != s_applied_generation) {
+        s_applied_generation = gen;
+
+        if (disconnect_pending) {
+            /* Disconnect: clear residual RX bytes from the superseded session,
+             * before any new session bytes can arrive. */
+            tud_cdc_n_read_flush(TINYUSB_CDC_ACM_0);
+        }
+        if (reconnect_pending) {
+            /* Reconnect: clear any stale TX frame so it cannot leak into the
+             * new session's byte stream.  The RX FIFO is left alone here so a
+             * legitimate immediate HANDSHAKE is not discarded. */
+            usb_cdc_tx_reset();
+        }
+        if (s_conn_fn != NULL) {
+            s_conn_fn(connected, s_conn_arg);
+        }
+    }
+    return gen;
 }
 
 esp_err_t usb_cdc_init(void) {

@@ -1,124 +1,137 @@
-/* proto_internal.h — internal API shared among the proto module files. */
-
 #pragma once
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "config.h"
 #include "motors.h"
 #include "tmc.h"
 
-/* ── Protocol identity ────────────────────────────────────── */
+#include "proto_csv.h"
+#include "proto_line.h"
 
-#define PROTO_VERSION       2
-#define PROTO_SCHEMA        "eaf"
-#define PROTO_ROLE          "accessories"
+/* Firmware build version reported by the handshake. */
+#define EAF_FIRMWARE_VERSION "0.1.0"
 
-#define PROTO_MAX_FRAME     2048
-#define PROTO_MAX_TYPE_LEN  16
-#define PROTO_MAX_TARGET_LEN 16
-#define PROTO_MAX_SESSION_LEN 64
-#define PROTO_MAX_ACTION_LEN 24
+/* Response buffer: a full line plus the terminating NUL (LF is appended on
+ * send, CR is never emitted). */
+#define PROTO_RESPONSE_BUF_SIZE (PROTO_MAX_LINE + 1)
 
-/* ── Session / identity ───────────────────────────────────── */
+/* ── Explicit wire-identifier mappings (§7) ────────────────────────
+ *
+ * The internal enums do not share the wire values, and the wire catalog is
+ * fixed, so these mappings translate each internal value into its stable wire
+ * code. */
+
+static inline int proto_state_wire(MotorsStatus s) {
+    switch (s) {
+    case MOTORS_STATUS_READY:    return 0;
+    case MOTORS_STATUS_QUEUED:
+    case MOTORS_STATUS_MOVING:
+    case MOTORS_STATUS_STOPPING: return 1; /* busy */
+    case MOTORS_STATUS_DISABLED: return 2;
+    case MOTORS_STATUS_ERROR:    return 3;
+    default:                     return 3;
+    }
+}
+
+/* Map an internal motors result to its stable wire result code (§6). */
+static inline uint8_t proto_motor_result_code(MotorResultCode r) {
+    switch (r) {
+    case MOTOR_OK:                  return PROTO_RESULT_OK;
+    case MOTOR_ERR_HARDWARE_ERROR:  return PROTO_RESULT_ERROR_STATE;
+    case MOTOR_ERR_BUSY:            return PROTO_RESULT_BUSY;
+    case MOTOR_ERR_DISABLED:        return PROTO_RESULT_DISABLED;
+    case MOTOR_ERR_LIMIT:           return PROTO_RESULT_OUT_OF_RANGE;
+    case MOTOR_ERR_COUNTER_CHANGED: return PROTO_RESULT_COUNTER_CHANGED;
+    default:                        return PROTO_RESULT_ERROR_STATE;
+    }
+}
+
+/* ── Session / identity (proto_session.c) ───────────────────────── */
 
 void proto_session_init(void);
 uint32_t proto_boot_id(void);
-void proto_boot_id_str(char *out, size_t cap);
-uint32_t proto_config_rev(void);
-void proto_config_rev_bump(void);
-
-/* ── Idempotency (ring keyed by request id) ───────────────── */
-
-/* Replay a previously recorded ACTION response, or false when the id is
- * unknown. A retried action id replays its original response instead of
- * re-executing. `response` receives a NUL-terminated copy of the stored body. */
-bool proto_action_lookup(uint32_t id, char *response, size_t cap);
-
-/* Record an ACTION response body for later replay (proto_session.c). */
-void proto_action_record(uint32_t id, const char *response);
-
+bool proto_session_handshake_done(void);
+void proto_session_mark_handshake(void);
+/* Revoke protocol authorization (a failed/incompatible handshake) without
+ * touching the idempotency cache. */
+void proto_session_invalidate(void);
+/* Full session teardown — revoke authorization and clear the idempotency cache.
+ * RX-task-owned: invoked from the connection callback in the RX task. */
 void proto_session_reset(void);
 
-/* ── Operation tracking (op_id / op_status / counters) ────── */
+/* ── Idempotency (proto_session.c) ──────────────────────────────── */
 
-typedef struct {
-    char op_id[24];
-    char status[12];       /* idle | running | completed | cancelled | failed */
-    int64_t start_counter;
-    int64_t target_counter;
-    int64_t executed_steps;
-} ProtoOperation;
+typedef enum {
+    PROTO_IDEM_MISS = 0,   /* not seen — execute */
+    PROTO_IDEM_REPLAY,     /* seen with same cmd+args — replay recorded result */
+    PROTO_IDEM_COLLISION,  /* seen with different cmd+args — reject */
+} proto_idem_result_t;
 
-void proto_operation_start(int64_t start_counter, int64_t target_counter);
+proto_idem_result_t proto_action_lookup(uint32_t id, uint8_t cmd,
+                                        const int64_t *args, uint8_t nargs,
+                                        uint8_t *result_out);
+void proto_action_record(uint32_t id, uint8_t cmd,
+                         const int64_t *args, uint8_t nargs, uint8_t result);
+/* True when `id` is cached under a different command — a collision that must be
+ * rejected regardless of which command carries it. */
+bool proto_id_collides(uint32_t id, uint8_t cmd);
+
+/* ── Operation lifecycle (proto_operation.c) ────────────────────── */
+
+typedef enum {
+    PROTO_OP_IDLE = 0,
+    PROTO_OP_RUNNING = 1,
+    PROTO_OP_COMPLETED = 2,
+    PROTO_OP_CANCELLED = 3,
+    PROTO_OP_FAILED = 4,
+} ProtoOpStatus;
+
+void proto_operation_start(int64_t target_counter);
 void proto_operation_cancel(void);
 void proto_operation_poll(void);
-ProtoOperation proto_operation_get(void);
+ProtoOpStatus proto_operation_status(void);
+/* Clear the tracked operation (back to idle). Device-lifecycle reset — not
+ * part of session teardown, because physical motion outlives a disconnect. */
+void proto_operation_reset(void);
 
-/* ── JSON parser ──────────────────────────────────────────── */
+/* ── Framing (proto_frame.c) ────────────────────────────────────── */
 
-bool proto_json_validate(const char *json);
-bool proto_json_has_key(const char *json, const char *key);
-bool proto_json_get_string(const char *json, const char *key, char *out, size_t cap);
-bool proto_json_get_float(const char *json, const char *key, float *out);
-bool proto_json_get_int(const char *json, const char *key, int *out);
-bool proto_json_get_u32(const char *json, const char *key, uint32_t *out);
-bool proto_json_get_int64(const char *json, const char *key, int64_t *out);
-bool proto_json_get_bool(const char *json, const char *key, bool *out);
-bool proto_json_get_object(const char *json, const char *key, char *out, size_t cap);
-bool proto_buf_append(char *buf, size_t cap, size_t *len, const char *fmt, ...)
-    __attribute__((format(printf, 4, 5)));
-
-/* Escape `src` for embedding inside a JSON string literal (proto_json.c). */
-bool proto_json_escape(const char *src, char *out, size_t cap);
-
-/* ── Framing ──────────────────────────────────────────────── */
-
-void proto_feed(const uint8_t *data, size_t len);
+/* Feed a received chunk, tagged with the connection generation captured when
+ * the chunk was read (from usb_cdc). */
+void proto_feed(const uint8_t *data, size_t len, uint32_t generation);
 void proto_frame_reset(void);
-void proto_send_body(const char *body);
-void proto_dispatch(const char *body);
+void proto_send_line(const char *line);
 
-/* ── Response envelope helpers ────────────────────────────── */
+/* True while the in-flight dispatch still belongs to the connection it was read
+ * from (false once the connection generation has advanced mid-handler). */
+bool proto_dispatch_current(void);
 
-/*
- * Write the response prefix: {"proto":2,"type":...,"id":...,"session":...,
- * "boot_id":...,"ok":true|false. The caller then appends `,"data":{...}` and
- * closes with `}`, or calls proto_env_error().
- */
-static inline void proto_env_begin(char *out, size_t cap, size_t *len,
-                                   const char *type, uint32_t id,
-                                   const char *session, bool ok) {
-    char boot[9];
-    proto_boot_id_str(boot, sizeof(boot));
+/* Emit a response carrying only the result code: "<cmd>,<id>,<result>". */
+void proto_send_result(uint32_t cmd, uint32_t id, uint8_t result);
 
-    /* `type` and `session` may be echoed back from the request, so escape both:
-     * an unescaped quote or newline would break the response JSON. */
-    char esc_type[PROTO_MAX_TYPE_LEN * 6 + 1];
-    char esc_session[PROTO_MAX_SESSION_LEN * 6 + 1];
-    proto_json_escape(type, esc_type, sizeof(esc_type));
-    proto_json_escape(session, esc_session, sizeof(esc_session));
+/* Finalize a response writer: send its line, or log an over-long refusal. */
+void proto_send_writer(proto_csv_writer_t *w);
 
-    proto_buf_append(out, cap, len,
-        "{\"proto\":%d,\"type\":\"%s\",\"id\":%lu,\"session\":\"%s\","
-        "\"boot_id\":\"%s\",\"ok\":%s",
-        PROTO_VERSION, esc_type, (unsigned long) id, esc_session, boot,
-        ok ? "true" : "false");
-}
+/* ── Dispatch (proto_dispatch.c) ────────────────────────────────── */
 
-/* Append the error object and close the envelope. */
-static inline void proto_env_error(char *out, size_t cap, size_t *len,
-                                   const char *code, const char *message) {
-    proto_buf_append(out, cap, len,
-        ",\"error\":{\"code\":\"%s\",\"message\":\"%s\",\"field\":null}}",
-        code, message);
-}
+void proto_dispatch_line(const char *line);
+/* A line that failed framing: recover cmd/id for correlation, or answer the
+ * uncorrelated sentinel.  Never routes to a handler. */
+void proto_dispatch_malformed(const char *line);
+/* Revoke authorization when an idle-timeout-abandoned prefix identifies a
+ * malformed HANDSHAKE (§6.1). Emits no response. */
+void proto_dispatch_abandon(const char *prefix, size_t len);
+void proto_handle_handshake(uint32_t id, const proto_csv_field_t *fields, int n);
 
-/* ── Handlers (one per message family) ────────────────────── */
+/* ── Handlers ───────────────────────────────────────────────────── */
 
-void proto_handle_capabilities(const char *req, uint32_t id, char *out, size_t cap);
-void proto_handle_state(const char *req, uint32_t id, char *out, size_t cap);
-void proto_handle_action(const char *req, uint32_t id, char *out, size_t cap);
-void proto_handle_config(const char *req, uint32_t id, char *out, size_t cap);
-void proto_handle_control(const char *req, uint32_t id, char *out, size_t cap);
+void proto_handle_capabilities(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_state(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_stop(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_move(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_reset(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_enable(uint32_t id, const proto_csv_field_t *fields, int n);
+void proto_handle_bootloader(uint32_t id, const proto_csv_field_t *fields, int n);

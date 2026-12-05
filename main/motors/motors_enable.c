@@ -34,9 +34,9 @@ void motors_control_unlock(void) {
     }
 }
 
-void motors_set_enabled(bool enabled) {
+MotorResultCode motors_set_enabled(bool enabled) {
     if (!motors_control_lock()) {
-        return;
+        return MOTOR_ERR_HARDWARE_ERROR;
     }
     bool changed;
     bool hw_fault;
@@ -49,7 +49,7 @@ void motors_set_enabled(bool enabled) {
     portEXIT_CRITICAL(&motors_state_lock);
     if (!changed) {
         motors_control_unlock();
-        return;
+        return MOTOR_OK;
     }
 
     if (enabled) {
@@ -68,6 +68,7 @@ void motors_set_enabled(bool enabled) {
         motors_hw_set_enabled(false);
     }
     motors_control_unlock();
+    return MOTOR_OK;
 }
 
 bool motors_is_enabled(void) {

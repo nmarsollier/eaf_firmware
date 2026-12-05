@@ -58,7 +58,7 @@ void buttons_update(void) {
 
     if (focuser_press) {
         bool enabled = !motors_is_enabled();
-        motors_set_enabled(enabled);
+        (void) motors_set_enabled(enabled);
     }
 }
 

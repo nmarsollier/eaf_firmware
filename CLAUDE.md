@@ -39,9 +39,9 @@ Desktop app (Go) (Alpaca/UI) → USB CDC-ACM → Proto → Focuser → TMC2209/G
 
 Implemented: `led` (onboard RGB status LED), `tmc` (TMC2209; a periodic UART probe
 doubles as the 12 V sense), `motors` (motion + power gating), `usb_cdc` (transport),
-`proto` (`proto=2` protocol, `device_id="eaf"`, with
-capabilities/state/action/config/control handlers) and `buttons` (local focuser
-enable/disable toggle).
+`proto` (CSV PROTO01 protocol, `device_id="eaf"`, with
+handshake/capabilities/state/stop/move/reset/enable/bootloader handlers) and
+`buttons` (local focuser enable/disable toggle).
 
 LED behaviour: the onboard RGB LED is green when healthy and green-beacons on a
 missing 12 V rail or a TMC driver fault.
@@ -49,13 +49,14 @@ missing 12 V rail or a TMC driver fault.
 One physical button is wired (push-to-GND on `BUTTON_FOCUSER_ENABLE_GPIO`, GPIO 4):
 focuser enable/disable toggle.
 
-Pending: events/extended session, `config/set` with persistence, the Go gateway,
-and the PROTO01 CSV migration (planned — see `docs/PROTO01_SPECIFICATION.md`; the
-firmware still speaks the JSON protocol).
+Pending: events/extended session, `config/set` with persistence, and the Go
+gateway (the `mount_panel` EAF consumer still speaks the legacy JSON protocol and
+must be migrated to CSV — see `docs/PROTO01_SPECIFICATION.md`; the firmware now
+speaks only CSV).
 
-Contracts are documented in `main/proto/README.md` (implemented JSON wire protocol)
-and `main/motors/README.md` (motor subsystem — state machine, synchronization,
-reservation and fault handling).
+Contracts are documented in `main/proto/README.md` (implemented CSV (PROTO01)
+wire protocol) and `main/motors/README.md` (motor subsystem — state machine,
+synchronization, reservation and fault handling).
 
 ## Flashing policy
 

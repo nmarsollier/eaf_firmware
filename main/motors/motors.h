@@ -111,8 +111,12 @@ int64_t motors_max_position(void);
  * motion until re-enabled. Re-enabling re-declares the position reference, so
  * the counter restarts at MOTORS_REFERENCE_POSITION. Toggled by the local
  * enable/disable button.
+ *
+ * Returns MOTOR_OK once the intent was accepted (the flag and EN pin are set);
+ * MOTOR_ERR_HARDWARE_ERROR when the control path could not accept it (control
+ * mutex unavailable).
  */
-void motors_set_enabled(bool enabled);
+MotorResultCode motors_set_enabled(bool enabled);
 bool motors_is_enabled(void);
 
 const char *motors_status_to_string(MotorsStatus status);

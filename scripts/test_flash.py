@@ -1,8 +1,6 @@
 import contextlib
 import io
-import json
 from pathlib import Path
-import struct
 import sys
 import unittest
 from unittest.mock import patch, Mock
@@ -41,16 +39,40 @@ class FlashTests(unittest.TestCase):
             with self.assertRaisesRegex(flash.FlashError, "ROM did not respond"):
                 flash.wait_for_rom("app", timeout=0.01)
 
+    def test_read_line_assembles_until_lf(self):
+        connection = Mock()
+        connection.read.side_effect = [b"2", b",", b"9", b",", b"0", b"\n"]
+        self.assertEqual(
+            flash.read_line(connection, flash.time.monotonic() + 1), "2,9,0")
+
+    def test_read_line_strips_crlf(self):
+        connection = Mock()
+        connection.read.side_effect = [b"2", b",", b"9", b",", b"0", b"\r", b"\n"]
+        self.assertEqual(
+            flash.read_line(connection, flash.time.monotonic() + 1), "2,9,0")
+
+    def test_read_line_timeout(self):
+        connection = Mock()
+        connection.read.return_value = b""
+        with self.assertRaises(TimeoutError):
+            flash.read_line(connection, flash.time.monotonic() + 0.01)
+
+    def test_read_line_bounds_length(self):
+        connection = Mock()
+        connection.read.return_value = b"x"
+        with self.assertRaises(ValueError):
+            flash.read_line(connection, flash.time.monotonic() + 1)
+
     def test_command_ack_and_rejection(self):
         for ok in (True, False):
-            response = {"proto": 2, "type": "action", "id": 8, "session": "session",
-                        "ok": ok, "data": {"status": "accepted"}, "error": "failed"}
+            handshake_response = "0,1,0,2,1,eaf,0.1.0,383890973"
+            bootloader_response = "22,2,0" if ok else "22,2,1"
+            lines = iter([handshake_response, bootloader_response])
             connection = Mock()
             connection.write.side_effect = len
             with patch.object(flash.serial, "Serial") as serial, \
-                 patch.object(flash.secrets, "randbelow", return_value=7), \
-                 patch.object(flash.secrets, "token_hex", return_value="session"), \
-                 patch.object(flash, "read_frame", return_value=response):
+                 patch.object(flash, "read_line",
+                              side_effect=lambda conn, dl: next(lines)):
                 serial.return_value.__enter__.return_value = connection
                 if ok:
                     flash.send_bootloader("app")
@@ -58,16 +80,21 @@ class FlashTests(unittest.TestCase):
                     with self.assertRaisesRegex(flash.FlashError, "rejected"):
                         flash.send_bootloader("app")
                 serial.assert_called_once()
-                frame = connection.write.call_args.args[0]
-                self.assertEqual(struct.unpack("<I", frame[:4])[0], len(frame) - 4)
-                self.assertEqual(json.loads(frame[4:])["id"], 8)
+                writes = connection.write.call_args_list
+                self.assertEqual(len(writes), 2)
+                self.assertEqual(writes[0].args[0].decode(), "0,1,2\n")
+                self.assertEqual(writes[1].args[0].decode(), "22,2\n")
 
-    def test_oversized_frame_rejected(self):
+    def test_handshake_rejection_aborts(self):
+        lines = iter(["0,1,3,2"])
         connection = Mock()
-        connection.read.return_value = struct.pack("<I", 999999)
-        with self.assertRaises(ValueError):
-            flash.read_frame(connection, flash.time.monotonic() + 1)
-        connection.read.assert_called_once_with(4)
+        connection.write.side_effect = len
+        with patch.object(flash.serial, "Serial") as serial, \
+             patch.object(flash, "read_line",
+                          side_effect=lambda conn, dl: next(lines)):
+            serial.return_value.__enter__.return_value = connection
+            with self.assertRaisesRegex(flash.FlashError, "handshake rejected"):
+                flash.send_bootloader("app")
 
     def run_flow(self, args, build_result=0, send_error=None, rom_error=None, flash_result=0):
         events = []

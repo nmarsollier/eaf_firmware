@@ -31,6 +31,57 @@ Covered scenarios (29):
   rmt_disable, partial-init safety, control-mutex init failure, GPIO init
   failure.
 
+## Protocol (host, no hardware)
+
+Protocol conformance tests for the CSV (PROTO01) layer. The harness compiles the
+production `main/proto/*.c` (framing, parsing, serialization, session, dispatch
+and handlers) with mocked motors/TMC/ESP and drives the real `proto_feed` path.
+
+```sh
+make -C test/proto_unit test
+make -C test/proto_unit ubsan
+```
+
+Covered: LF/CRLF/CR framing, embedded NUL, over-long lines, incremental and
+multi-line assembly, incomplete-line timeout abandon, the handshake (compatible,
+incompatible, malformed, gate, revocation, collision), idempotency replay,
+collision and eviction, cache precedence over range validation, rejected-action
+replay, exact boolean parsing, malformed-line correlation, response order,
+rejection side effects, MOVE result mapping (limit/busy/disabled/error/
+counter-changed), RESET/BOOTLOADER timer-failure → `INTERNAL`, session teardown
+during an in-flight handler, operation persistence across teardown, transport
+failure, and the complete §5.9 wire vectors for all eight commands.
+
+## USB transport (host, no hardware)
+
+Transport-boundary regression tests that compile the real `main/usb_cdc/*.c`
+(init, rx, tx) with minimal TinyUSB/FreeRTOS stubs and drive the connection
+state, the RX drain and the TX send directly.
+
+```sh
+make -C test/transport_unit test
+make -C test/transport_unit ubsan
+```
+
+Covered: disconnect between RX read and callback (chunk discarded), reconnect
+applied before each chunk (session-reset ordering), residual old-session bytes
+discarded on disconnect, disconnect between protocol validation and TX admission
+(stale response refused), TX while disconnected, disconnect during the final TX
+write (send aborted), reconnect during partial TX, and RX/TX FIFO cleanup
+(RX flushed on disconnect, TX cleared on reconnect).
+
+**Real transport guarantees.** TinyUSB's CDC driver only marks the TX FIFO
+overwritable on DTR deassert; it never touches the RX FIFO. The firmware
+therefore flushes the RX FIFO on **disconnect** (not on reconnect), so clearing
+it cannot discard a legitimate HANDSHAKE the host sends immediately after
+asserting DTR.
+
+**Host-test limitations.** The transport harness drives `usb_cdc_drain()` /
+`usb_cdc_send()` synchronously with scripted TinyUSB reads/writes. It exercises
+the connection-generation and admission logic deterministically but does **not**
+reproduce real TinyUSB-task preemption timing (prio 20 vs 19 on core 0), which
+must be observed on hardware.
+
 ## Stub limitations (important)
 
 The host harness is **single-threaded** and its FreeRTOS semaphore/mutex stubs are
@@ -53,18 +104,18 @@ is a binary semaphore). Consequently:
 The deterministic hook tests cover the admission/cancellation windows. The
 remaining multi-core timing must be validated on real hardware (deferred, not a
 blocker for the motor-layer model), driven by three stimulus channels: **USB**
-(JSON CDC commands), the **physical enable/disable button**, and the **12 V power
+(CSV CDC commands), the **physical enable/disable button**, and the **12 V power
 rail** (loss/return transitions):
 
-1. (USB) Drive `action/focuser/move` concurrently with `action/focuser/stop` and
-   `control/focuser/enabled`; observe `state/focuser` (`is_moving`, `enabled`,
-   `counter_steps`) — no MOVE is admitted during STOP/disable, and `counter_steps`
-   settles to a value consistent with the emitted steps.
-2. (Power) Cut the 12 V rail mid-move and confirm `state/device` reports the
-   recoverable power fault and, on return, `counter_steps` is re-declared at the
-   reference (100000) with `counter_valid=true`.
-3. (Power) Confirm a latched driver fault (TMC absent/unresponsive) survives a
-   power return (the recover must not clear it).
+1. (USB) Drive `18 MOVE` concurrently with `10 STOP` and `21 ENABLE`; observe
+   `2 STATE` (`state`, `enabled`, `counter_steps`) — no MOVE is admitted during
+   STOP/disable, and `counter_steps` settles to a value consistent with the
+   emitted steps.
+2. (Power) Cut the 12 V rail mid-move and confirm `2 STATE` reports the
+   recoverable power fault (`fault=1`) and, on return, `counter_steps` is
+   re-declared at the reference (100000) with `counter_valid=true`.
+3. (Power) Confirm a latched driver fault (`fault=2`, TMC absent/unresponsive)
+   survives a power return (the recover must not clear it).
 4. (Button) Press the focuser button mid-move: the focuser disables, motion stops,
    and re-enabling re-declares the reference.
 5. (USB) Exercise the 5.5 s settle-wait timeout path (a STOP while the motion task
@@ -99,8 +150,9 @@ peripheral has finished transmitting the transaction (`rmt_tx.c`). Four cases:
 
 ## Flashing and flashing tests
 
-Button-less flashing (builds, enters download mode via `action/device/bootloader`,
-then flashes the re-enumerated port — no BOOT button):
+Button-less flashing (builds, enters download mode via the CSV `BOOTLOADER`
+command after a `HANDSHAKE`, then flashes the re-enumerated port — no BOOT
+button):
 
 ```sh
 make flash              # enter download mode, then flash

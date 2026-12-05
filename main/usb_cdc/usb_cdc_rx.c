@@ -38,14 +38,31 @@ void usb_cdc_set_rx_callback(usb_cdc_rx_fn cb, void *arg) {
 }
 
 /* Drain the CDC RX FIFO until empty and forward every chunk to the registered
- * callback.  Returns once the FIFO is empty so the task can go back to sleep. */
-static void usb_cdc_drain(void) {
+ * callback, tagged with the connection generation captured at the read so the
+ * protocol layer can drop bytes from a superseded connection.  A pending
+ * connection transition is applied before each chunk, and the generation is
+ * validated around the read, so old bytes are never tagged with a new
+ * connection's generation.  Returns once the FIFO is empty. */
+void usb_cdc_drain(void) {
     size_t received = 0;
 
-    while (tinyusb_cdcacm_read(TINYUSB_CDC_ACM_0, s_rx_buf, sizeof(s_rx_buf), &received) == ESP_OK
-           && received > 0) {
+    for (;;) {
+        /* Apply any pending transition before admitting the next chunk, and use
+         * the generation the session/parser now corresponds to. */
+        uint32_t generation = usb_cdc_apply_conn_change();
+
+        esp_err_t err = tinyusb_cdcacm_read(TINYUSB_CDC_ACM_0, s_rx_buf,
+                                            sizeof(s_rx_buf), &received);
+        if (err != ESP_OK || received == 0) {
+            break;
+        }
+        /* A transition during the read means the bytes are from the old
+         * connection: discard them. */
+        if (!usb_cdc_conn_current(generation)) {
+            continue;
+        }
         if (s_rx_fn != NULL) {
-            s_rx_fn(s_rx_buf, received, s_rx_arg);
+            s_rx_fn(s_rx_buf, received, generation, s_rx_arg);
         }
     }
 }

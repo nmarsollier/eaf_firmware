@@ -1,74 +1,58 @@
-/* Proto — proto_action.c — ACTION: operations with a beginning and an end.
+/* Proto — proto_action.c — STOP, MOVE, RESET, BOOTLOADER and ENABLE.
  *
- * Focuser move/stop are wired to the motors module; device restart reboots and
- * device bootloader reboots into ROM download mode for button-less flashing.
- * A retried request with the same id replays the original result instead of
- * re-executing (see proto_action_lookup/record).
+ * The five write commands share the bounded idempotency ring: a retried
+ * (id, cmd, args) replays the original result instead of re-executing, and a
+ * reused id with a different command or arguments is rejected.  RESET and
+ * BOOTLOADER still record so a retry does not double-reboot.
  */
 #include "proto_internal.h"
 
-#include <stdarg.h>
-#include <stdio.h>
-#include <string.h>
-
-#include "usb_cdc.h"
+#include <stdint.h>
 
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "usb_cdc.h"
 #include "soc/rtc_cntl_reg.h"
 #include "soc/soc.h"
 
-static void get_session(const char *req, char *out, size_t cap) {
-    proto_json_get_string(req, "session", out, cap);
+/* ── idempotency helpers ─────────────────────────────────────────── */
+
+/* Returns true when the caller should execute; on replay/collision it emits the
+ * response and returns false. */
+static bool proto_action_admit(uint32_t cmd, uint32_t id,
+                               const int64_t *args, uint8_t nargs) {
+    uint8_t recorded = 0;
+    proto_idem_result_t r = proto_action_lookup(id, (uint8_t) cmd, args, nargs,
+                                                &recorded);
+    if (r == PROTO_IDEM_REPLAY) {
+        proto_send_result(cmd, id, recorded);
+        return false;
+    }
+    if (r == PROTO_IDEM_COLLISION) {
+        proto_send_result(cmd, id, PROTO_RESULT_INVALID_REQUEST);
+        return false;
+    }
+    return true;
 }
 
-/* Map a motors result to a protocol error code string. */
-static const char *motor_error_code(void) {
-    return "DRIVER_FAULT";
+static void proto_action_finish(uint32_t cmd, uint32_t id,
+                                const int64_t *args, uint8_t nargs,
+                                uint8_t result) {
+    proto_action_record(id, (uint8_t) cmd, args, nargs, result);
+    proto_send_result(cmd, id, result);
 }
 
-/* Error code for a rejected move: a disabled focuser is distinct from a
- * hardware fault, and a busy axis is rejected before it reaches the motors
- * module. */
-static const char *move_error_code(MotorResultCode r) {
-    if (r == MOTOR_ERR_DISABLED) {
-        return "DISABLED";
-    }
-    if (r == MOTOR_ERR_BUSY) {
-        return "BUSY";
-    }
-    if (r == MOTOR_ERR_LIMIT) {
-        return "LIMIT";
-    }
-    if (r == MOTOR_ERR_COUNTER_CHANGED) {
-        return "COUNTER_CHANGED";
-    }
-    return motor_error_code();
-}
+/* ── delayed reboot / bootloader ─────────────────────────────────── */
 
-/* Human-readable rejection message for a move result, preserving the per-cause
- * messages of the JSON wire contract. */
-static const char *move_error_message(MotorResultCode r) {
-    switch (r) {
-    case MOTOR_ERR_HARDWARE_ERROR:
-        return "focuser in error state";
-    case MOTOR_ERR_BUSY:
-        return "focuser busy";
-    case MOTOR_ERR_COUNTER_CHANGED:
-        return "counter changed since the move was computed";
-    default:
-        return "move rejected";
-    }
-}
-
-/* Delayed reboot: the handler returns and the response is flushed before this. */
-static void restart_timer_cb(void *arg) {
+/* Delayed reboot: the handler returns and the response is flushed before this
+ * fires ~200 ms later. */
+static void proto_reset_restart(void *arg) {
     (void) arg;
     esp_restart();
 }
 
 /* Delayed reboot into ROM download mode (button-less flashing). */
-static void bootloader_timer_cb(void *arg) {
+static void proto_bootloader_restart(void *arg) {
     (void) arg;
     if (usb_cdc_prepare_download() != ESP_OK) {
         return;
@@ -77,135 +61,13 @@ static void bootloader_timer_cb(void *arg) {
     esp_restart();
 }
 
-static void emit_ok(char *out, size_t cap, const char *type, uint32_t id,
-                    const char *session, const char *data_fmt, ...)
-    __attribute__((format(printf, 6, 7)));
-
-static void emit_ok(char *out, size_t cap, const char *type, uint32_t id,
-                    const char *session, const char *data_fmt, ...) {
-    size_t len = 0;
-    out[0] = '\0';
-    proto_env_begin(out, cap, &len, type, id, session, true);
-    proto_buf_append(out, cap, &len, ",\"data\":{");
-
-    va_list ap;
-    va_start(ap, data_fmt);
-    char buf[256];   /* the data payload is small (op_id + counters) */
-    vsnprintf(buf, sizeof(buf), data_fmt, ap);
-    va_end(ap);
-    proto_buf_append(out, cap, &len, "%s}}", buf);
-}
-
-static void emit_err(char *out, size_t cap, const char *type, uint32_t id,
-                     const char *session, const char *code, const char *message) {
-    size_t len = 0;
-    out[0] = '\0';
-    proto_env_begin(out, cap, &len, type, id, session, false);
-    proto_env_error(out, cap, &len, code, message);
-}
-
-/* ── focuser move ──────────────────────────────────────────── */
-
-static void handle_move(const char *req, uint32_t id, const char *session,
-                        char *out, size_t cap) {
-    char params[256];
-    int64_t delta = 0;
-    bool has_delta = false;
-    int64_t expected = 0;
-    bool has_expected = false;
-
-    if (proto_json_get_object(req, "params", params, sizeof(params))) {
-        has_delta = proto_json_get_int64(params, "delta_steps", &delta);
-        has_expected = proto_json_get_int64(params, "expected_counter", &expected);
-    }
-
-    if (!has_delta) {
-        emit_err(out, cap, "action", id, session, "INVALID_ARGUMENT",
-                 "move requires params.delta_steps");
-        return;
-    }
-    /* The motion task counts a single move in uint32 steps — reject a delta
-     * whose magnitude does not fit. */
-    if (delta < -(int64_t) UINT32_MAX || delta > (int64_t) UINT32_MAX) {
-        emit_err(out, cap, "action", id, session, "INVALID_ARGUMENT",
-                 "delta_steps out of range");
-        return;
-    }
-
-    int64_t position = 0;
-    MotorResultCode r = motors_move_by(delta, expected, has_expected, &position);
-    if (r != MOTOR_OK) {
-        emit_err(out, cap, "action", id, session, move_error_code(r),
-                 move_error_message(r));
-        return;
-    }
-
-    if (delta == 0) {
-        emit_ok(out, cap, "action", id, session,
-                "\"op_id\":\"\",\"status\":\"idle\",\"is_moving\":false,"
-                "\"counter_steps\":%lld,\"target_counter\":%lld",
-                (long long) position, (long long) position);
-        return;
-    }
-
-    proto_operation_start(position, position + delta);
-    ProtoOperation op = proto_operation_get();
-
-    emit_ok(out, cap, "action", id, session,
-            "\"op_id\":\"%s\",\"status\":\"running\",\"is_moving\":true,"
-            "\"counter_steps\":%lld,\"target_counter\":%lld",
-            op.op_id, (long long) position, (long long) op.target_counter);
-    return;
-}
-
-/* ── focuser stop ──────────────────────────────────────────── */
-
-static void handle_stop(uint32_t id, const char *session, char *out, size_t cap) {
-    MotorResultCode r = motors_stop();
-    if (r != MOTOR_OK) {
-        emit_err(out, cap, "action", id, session, "INTERNAL",
-                 "stop did not settle");
-        return;
-    }
-
-    proto_operation_cancel();
-
-    MotorsState ms = motors_current_state();
-    ProtoOperation op = proto_operation_get();
-
-    emit_ok(out, cap, "action", id, session,
-            "\"is_moving\":false,\"counter_steps\":%lld,\"cancelled_op_id\":\"%s\"",
-            (long long) ms.position, op.op_id);
-    return;
-}
-
-/* ── device restart ────────────────────────────────────────── */
-
-static void handle_restart(uint32_t id, const char *session, char *out, size_t cap) {
+/* Arm a one-shot timer; answer OK only once it is armed, INTERNAL on a
+ * create/start failure. */
+static uint8_t proto_arm_timer(const char *name, void (*callback)(void *)) {
     esp_timer_handle_t timer = NULL;
     esp_timer_create_args_t args = {
-        .callback = restart_timer_cb,
-        .name = "proto_restart",
-    };
-    if (esp_timer_create(&args, &timer) == ESP_OK) {
-        esp_timer_start_once(timer, 200 * 1000);
-        emit_ok(out, cap, "action", id, session,
-                "\"op_id\":\"\",\"status\":\"accepted\"");
-        return;
-    } else {
-        emit_err(out, cap, "action", id, session, "INTERNAL",
-                 "restart unavailable");
-        return;
-    }
-}
-
-/* ── device bootloader ─────────────────────────────────────── */
-
-static void handle_bootloader(uint32_t id, const char *session, char *out, size_t cap) {
-    esp_timer_handle_t timer = NULL;
-    esp_timer_create_args_t args = {
-        .callback = bootloader_timer_cb,
-        .name = "proto_bootloader",
+        .callback = callback,
+        .name = name,
     };
     esp_err_t err = esp_timer_create(&args, &timer);
     if (err == ESP_OK) {
@@ -214,44 +76,127 @@ static void handle_bootloader(uint32_t id, const char *session, char *out, size_
             esp_timer_delete(timer);
         }
     }
-    if (err != ESP_OK) {
-        emit_err(out, cap, "action", id, session, "INTERNAL",
-                 "bootloader unavailable");
-        return;
-    }
-    emit_ok(out, cap, "action", id, session,
-            "\"op_id\":\"\",\"status\":\"accepted\"");
+    return err == ESP_OK ? PROTO_RESULT_OK : PROTO_RESULT_INTERNAL;
 }
 
-/* ── dispatcher ────────────────────────────────────────────── */
+/* ── STOP ────────────────────────────────────────────────────────── */
 
-void proto_handle_action(const char *req, uint32_t id, char *out, size_t cap) {
-    char target[PROTO_MAX_TARGET_LEN] = {0};
-    char action[PROTO_MAX_ACTION_LEN] = {0};
-    char session[PROTO_MAX_SESSION_LEN] = {0};
-
-    proto_json_get_string(req, "target", target, sizeof(target));
-    proto_json_get_string(req, "action", action, sizeof(action));
-    get_session(req, session, sizeof(session));
-
-    /* Idempotency: a retried action id replays its original response instead of
-     * re-executing (a relative move would otherwise move the focuser again). */
-    if (proto_action_lookup(id, out, cap)) {
+void proto_handle_stop(uint32_t id, const proto_csv_field_t *fields, int n) {
+    (void) fields;
+    if (n != 2) {
+        proto_send_result(PROTO_CMD_STOP, id, PROTO_RESULT_INVALID_REQUEST);
         return;
     }
 
-    if (strcmp(target, "focuser") == 0 && strcmp(action, "move") == 0) {
-        handle_move(req, id, session, out, cap);
-    } else if (strcmp(target, "focuser") == 0 && strcmp(action, "stop") == 0) {
-        handle_stop(id, session, out, cap);
-    } else if (strcmp(target, "device") == 0 && strcmp(action, "restart") == 0) {
-        handle_restart(id, session, out, cap);
-    } else if (strcmp(target, "device") == 0 && strcmp(action, "bootloader") == 0) {
-        handle_bootloader(id, session, out, cap);
-    } else {
-        emit_err(out, cap, "action", id, session, "NOT_SUPPORTED",
-                 "unknown action");
+    int64_t args[2] = {0};
+    if (!proto_action_admit(PROTO_CMD_STOP, id, args, 0)) {
+        return;
     }
 
-    proto_action_record(id, out);
+    MotorResultCode r = motors_stop();
+    uint8_t result = proto_motor_result_code(r);
+    proto_action_finish(PROTO_CMD_STOP, id, args, 0, result);
+
+    if (r == MOTOR_OK) {
+        proto_operation_cancel();
+    }
+}
+
+/* ── MOVE ────────────────────────────────────────────────────────── */
+
+void proto_handle_move(uint32_t id, const proto_csv_field_t *fields, int n) {
+    if (n != 4) {
+        proto_send_result(PROTO_CMD_MOVE, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+
+    int64_t delta = 0;
+    int64_t expected = 0;
+    if (!proto_csv_field_i64(&fields[2], &delta)
+        || !proto_csv_field_i64(&fields[3], &expected)) {
+        proto_send_result(PROTO_CMD_MOVE, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+
+    int64_t args[2] = { delta, expected };
+    /* Cache admission before range validation: a cached id re-sent with
+     * different (even out-of-range) args answers INVALID_REQUEST. */
+    if (!proto_action_admit(PROTO_CMD_MOVE, id, args, 2)) {
+        return;
+    }
+
+    /* The motion task counts a single move in uint32 steps; reject a delta whose
+     * magnitude does not fit (INT64_MIN parses but exceeds this bound). */
+    if (delta > (int64_t) UINT32_MAX || delta < -(int64_t) UINT32_MAX) {
+        proto_send_result(PROTO_CMD_MOVE, id, PROTO_RESULT_OUT_OF_RANGE);
+        return;
+    }
+
+    int64_t position = 0;
+    MotorResultCode r = motors_move_by(delta, expected, true, &position);
+    uint8_t result = proto_motor_result_code(r);
+    proto_action_finish(PROTO_CMD_MOVE, id, args, 2, result);
+
+    if (result == PROTO_RESULT_OK && delta != 0) {
+        proto_operation_start(position + delta);
+    }
+}
+
+/* ── RESET ───────────────────────────────────────────────────────── */
+
+void proto_handle_reset(uint32_t id, const proto_csv_field_t *fields, int n) {
+    (void) fields;
+    if (n != 2) {
+        proto_send_result(PROTO_CMD_RESET, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+    int64_t args[2] = {0};
+    if (!proto_action_admit(PROTO_CMD_RESET, id, args, 0)) {
+        return;
+    }
+    proto_action_finish(PROTO_CMD_RESET, id, args, 0,
+                        proto_arm_timer("proto_reset", proto_reset_restart));
+}
+
+/* ── BOOTLOADER ──────────────────────────────────────────────────── */
+
+void proto_handle_bootloader(uint32_t id, const proto_csv_field_t *fields, int n) {
+    (void) fields;
+    if (n != 2) {
+        proto_send_result(PROTO_CMD_BOOTLOADER, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+    int64_t args[2] = {0};
+    if (!proto_action_admit(PROTO_CMD_BOOTLOADER, id, args, 0)) {
+        return;
+    }
+    proto_action_finish(PROTO_CMD_BOOTLOADER, id, args, 0,
+                        proto_arm_timer("proto_bootloader", proto_bootloader_restart));
+}
+
+/* ── ENABLE ──────────────────────────────────────────────────────── */
+
+void proto_handle_enable(uint32_t id, const proto_csv_field_t *fields, int n) {
+    if (n != 3) {
+        proto_send_result(PROTO_CMD_ENABLE, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+
+    bool enabled = false;
+    if (!proto_csv_field_bool(&fields[2], &enabled)) {
+        proto_send_result(PROTO_CMD_ENABLE, id, PROTO_RESULT_INVALID_REQUEST);
+        return;
+    }
+
+    int64_t args[2] = { enabled ? 1 : 0 };
+    if (!proto_action_admit(PROTO_CMD_ENABLE, id, args, 1)) {
+        return;
+    }
+
+    /* `result=0` means the intent was accepted (the flag and EN pin were set),
+     * not that the driver is physically enabled or a fault recovered. When the
+     * motor control path cannot even accept the intent (control mutex
+     * unavailable) the command reports ERROR_STATE instead of a false success. */
+    MotorResultCode r = motors_set_enabled(enabled);
+    proto_action_finish(PROTO_CMD_ENABLE, id, args, 1, proto_motor_result_code(r));
 }

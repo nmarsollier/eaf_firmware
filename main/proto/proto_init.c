@@ -1,25 +1,23 @@
-/* Proto — proto_init.c — wire the CDC receive stream to the frame parser. */
+/* Proto — proto_init.c — wire the CDC receive stream to the line parser. */
 #include "proto.h"
 #include "proto_internal.h"
 
 #include "usb_cdc.h"
 
-static void proto_rx(const uint8_t *data, size_t len, void *arg) {
+static void proto_rx(const uint8_t *data, size_t len, uint32_t generation, void *arg) {
     (void) arg;
-    proto_feed(data, len);
+    proto_feed(data, len, generation);
 }
 
 static void proto_on_conn(bool connected, void *arg) {
     (void) arg;
-    if (!connected) {
-        /* The client closed the serial port: drop idempotency state so a
-         * restarted client's id numbering cannot collide with ours. */
-        proto_session_reset();
-    } else {
-        /* Host reconnected: drop any half-received frame so it cannot be
-         * completed by bytes belonging to the new session. */
-        proto_frame_reset();
-    }
+    (void) connected;
+    /* Invoked by the RX task (via usb_cdc_apply_conn_change), so the parser and
+     * session are owned by this task.  Any connection transition ends the
+     * session: reset the session (cache + handshake) and drop any partial line.
+     * The transport clears the TX FIFO on reconnect. */
+    proto_session_reset();
+    proto_frame_reset();
 }
 
 void proto_init(void) {

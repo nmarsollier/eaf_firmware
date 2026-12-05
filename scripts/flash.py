@@ -7,13 +7,14 @@ not check that the installed firmware or its protocol matches the firmware being
 flashed. The operator connects the intended ESP32 and selects the firmware; the
 script only performs the operations needed to flash it (port availability,
 protocol communication, ROM entry/detection, and the build/flash results).
+
+Download mode is requested with the CSV (PROTO01) protocol: a HANDSHAKE line
+authorizes the session, then a BOOTLOADER line reboots into the ROM download
+device. The handshake response's identity fields are never validated.
 """
 import argparse
 import glob
-import json
 import os
-import secrets
-import struct
 import subprocess
 import sys
 import time
@@ -39,52 +40,66 @@ def pick_port(explicit=None):
     return ports[0]
 
 
-def read_frame(connection, deadline):
-    def read_exact(size):
-        data = bytearray()
-        while len(data) < size and time.monotonic() < deadline:
-            chunk = connection.read(size - len(data))
-            data.extend(chunk)
-        if len(data) != size:
-            raise TimeoutError("no complete bootloader response")
-        return bytes(data)
+# Firmware responses are bounded by PROTO_MAX_LINE (512 bytes); refuse anything
+# longer rather than grow the read buffer without bound.
+MAX_RESPONSE_LINE = 512
 
-    size, = struct.unpack("<I", read_exact(4))
-    if not 0 < size <= 2048:
-        raise ValueError("invalid response frame length")
-    return json.loads(read_exact(size))
+
+def read_line(connection, deadline):
+    data = bytearray()
+    while time.monotonic() < deadline:
+        byte = connection.read(1)
+        if byte == b"\n":
+            line = bytes(data)
+            if line.endswith(b"\r"):
+                line = line[:-1]
+            return line.decode("utf-8", "replace")
+        if byte:
+            data.extend(byte)
+            if len(data) > MAX_RESPONSE_LINE:
+                raise ValueError("response line exceeds %d bytes" % MAX_RESPONSE_LINE)
+    raise TimeoutError("no complete line")
 
 
 def send_bootloader(port):
-    # No identity validation: send the bootloader action directly to whatever
-    # JSON device answers; the operator selected the firmware (flashing policy).
-    request_id = secrets.randbelow(0xFFFFFFFF) + 1
-    session = secrets.token_hex(8)
-    body = json.dumps({"proto": 2, "type": "action", "id": request_id,
-                       "session": session, "target": "device",
-                       "action": "bootloader"}, separators=(",", ":")).encode()
-    frame = struct.pack("<I", len(body)) + body
+    # No identity validation: authorize the session with a CSV HANDSHAKE, then
+    # send the CSV BOOTLOADER command. The operator selected the firmware
+    # (flashing policy); the handshake response's device_type/device_id/
+    # firmware_version are not checked. The ids are fixed (1, 2): there is a
+    # single one-shot exchange per connection, so no idempotency tracking is
+    # needed.
+    handshake_id = 1
+    bootloader_id = 2
+
     # Keep DTR and the parser session stable until the response or USB disconnect.
     with serial.Serial(port, baudrate=115200, timeout=0.1,
                        write_timeout=2, exclusive=True) as connection:
         connection.reset_input_buffer()
-        if connection.write(frame) != len(frame):
+
+        handshake = ("0,%d,2\n" % handshake_id).encode()
+        if connection.write(handshake) != len(handshake):
+            raise FlashError("incomplete handshake write")
+        deadline = time.monotonic() + 2
+        while True:
+            parts = read_line(connection, deadline).split(",")
+            if len(parts) < 3 or parts[0] != "0" or parts[1] != str(handshake_id):
+                continue  # stale/other response; wait for ours
+            if parts[2] != "0":
+                raise FlashError("handshake rejected: result=%s" % parts[2])
+            break
+
+        bootloader = ("22,%d\n" % bootloader_id).encode()
+        if connection.write(bootloader) != len(bootloader):
             raise FlashError("incomplete bootloader command write")
         deadline = time.monotonic() + 2
         while True:
-            response = read_frame(connection, deadline)
-            if not isinstance(response, dict):
-                raise ValueError("invalid bootloader response")
-            if response.get("id") != request_id or response.get("session") != session:
+            parts = read_line(connection, deadline).split(",")
+            if len(parts) < 3 or parts[0] != "22" or parts[1] != str(bootloader_id):
                 continue
-            if response.get("ok") is not True:
-                raise FlashError("bootloader rejected: %s" % response.get("error", response))
-            if (response.get("proto") != 2 or response.get("type") != "action"
-                    or not isinstance(response.get("data"), dict)
-                    or response["data"].get("status") != "accepted"):
-                raise FlashError("unexpected bootloader response: %s" % response)
-            print("bootloader command accepted", flush=True)
-            return
+            if parts[2] == "0":
+                print("bootloader command accepted", flush=True)
+                return
+            raise FlashError("bootloader rejected: result=%s" % parts[2])
 
 
 def probe_rom(port, timeout):

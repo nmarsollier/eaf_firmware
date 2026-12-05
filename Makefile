@@ -4,9 +4,9 @@
 #   make flash-download flash a board already in ROM download mode (first flash)
 #   make enter-flash    only put the module into ROM download mode
 #
-# `flash` sends the protocol's `action/device/bootloader` command over the USB
-# CDC port, waits for the USB-Serial-JTAG (download) port to enumerate, then
-# runs idf.py against it — no BOOT button needed. `enter-flash` only performs
+# `flash` sends the protocol's `BOOTLOADER` command (after a `HANDSHAKE`) over
+# the USB CDC port, waits for the USB-Serial-JTAG (download) port to enumerate,
+# then runs idf.py against it — no BOOT button needed. `enter-flash` only performs
 # the first step. `flash-download` flashes a board that is already in download
 # mode: a blank board has no app to answer the bootloader command. The firmware
 # itself is built with idf.py (CMake), not make.

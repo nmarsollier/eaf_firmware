@@ -17,35 +17,48 @@
  * the whole frame got into the CDC ring).  The stream is then desynchronised:
  * the next frame would be read as the tail of the incomplete one, so further
  * sends are refused until the host reconnects and usb_cdc_tx_reset() clears
- * both the flag and the residual bytes in the FIFO. */
+ * both the flag and the residual bytes in the FIFO.  Guarded by
+ * usb_cdc_tx_mutex. */
 static bool s_tx_failed = false;
 
+/* Clear any partially-queued TX frame and re-arm sending.  Called by the RX
+ * task (via usb_cdc_apply_conn_change) on host reconnect — never from a
+ * TinyUSB callback — so blocking on the mutex here cannot stall TinyUSB. */
 void usb_cdc_tx_reset(void) {
     if (usb_cdc_tx_mutex == NULL) {
         return;
     }
 
-    /* Serialise with usb_cdc_send(): clearing the FIFO mid-send would drop the
-     * front of a frame and leave its tail queued, reproducing the same
-     * half-frame corruption this reset is meant to prevent. Bound the wait so
-     * a stuck sender cannot hang the TinyUSB task indefinitely. */
-    if (xSemaphoreTake(usb_cdc_tx_mutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    if (xSemaphoreTake(usb_cdc_tx_mutex, portMAX_DELAY) == pdTRUE) {
         tud_cdc_n_write_clear(TINYUSB_CDC_ACM_0);
         s_tx_failed = false;
         xSemaphoreGive(usb_cdc_tx_mutex);
     }
 }
 
-bool usb_cdc_send(const uint8_t *data, size_t len) {
+bool usb_cdc_send(const uint8_t *data, size_t len, uint32_t generation) {
     if (data == NULL || len == 0) {
         return false;
     }
 
-    if (usb_cdc_tx_mutex == NULL || s_tx_failed) {
+    if (usb_cdc_tx_mutex == NULL) {
         return false;
     }
 
     if (xSemaphoreTake(usb_cdc_tx_mutex, pdMS_TO_TICKS(10)) != pdTRUE) {
+        return false;
+    }
+
+    /* Read s_tx_failed under the mutex that guards it. */
+    if (s_tx_failed) {
+        xSemaphoreGive(usb_cdc_tx_mutex);
+        return false;
+    }
+
+    /* Session isolation: refuse to admit bytes whose connection is no longer
+     * the current, live one (a stale or disconnected response). */
+    if (!usb_cdc_conn_current(generation)) {
+        xSemaphoreGive(usb_cdc_tx_mutex);
         return false;
     }
 
@@ -56,24 +69,41 @@ bool usb_cdc_send(const uint8_t *data, size_t len) {
     const TickType_t start = xTaskGetTickCount();
     const TickType_t timeout_ticks = pdMS_TO_TICKS(USB_CDC_TX_TIMEOUT_MS);
     size_t off = 0;
+    bool admitted = true;
     while (off < len) {
+        /* Re-check before each write: a disconnect landed during a yield. */
+        if (!usb_cdc_conn_current(generation)) {
+            admitted = false;
+            break;
+        }
         size_t queued = tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, data + off, len - off);
         off += queued;
         if (off == len) {
+            /* The final write just completed; a disconnect may have landed
+             * during it. */
+            if (!usb_cdc_conn_current(generation)) {
+                admitted = false;
+            }
             break;
         }
         if (queued == 0 && (TickType_t)(xTaskGetTickCount() - start) >= timeout_ticks) {
             /* Partially queued — the tail of this frame is missing and cannot
              * be retracted.  Abandon the stream and force a host reconnect. */
-            s_tx_failed = true;
+            admitted = false;
             break;
         }
         tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 
-    tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+    if (admitted) {
+        /* The full frame was admitted into the still-live connection. */
+        tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+    } else {
+        /* Desynchronised: refuse further sends until a reconnect clears it. */
+        s_tx_failed = true;
+    }
 
     xSemaphoreGive(usb_cdc_tx_mutex);
-    return off == len;
+    return admitted;
 }
