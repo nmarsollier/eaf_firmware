@@ -7,7 +7,7 @@
  * the correct LED state:
  *
  *   1. Motor error (power loss or driver fault) -> beacon (blink-blink-pause)
- *   2. Focuser disabled (manual focus)          -> yellow (solid)
+ *   2. Focuser disabled (manual focus)          -> blue (solid)
  *   3. Otherwise                                -> green (normal)
  *
  * No other module calls led_set_state() directly. This keeps all LED logic

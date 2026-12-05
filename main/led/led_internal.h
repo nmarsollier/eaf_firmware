@@ -25,9 +25,9 @@
 #define LED_NORMAL_G        64
 #define LED_NORMAL_B        0
 
-#define LED_MANUAL_R        64
-#define LED_MANUAL_G        64
-#define LED_MANUAL_B        0
+#define LED_MANUAL_R        0
+#define LED_MANUAL_G        0
+#define LED_MANUAL_B        64
 
 #define LED_ERROR_R         0
 #define LED_ERROR_G         64
