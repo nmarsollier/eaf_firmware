@@ -109,7 +109,10 @@ make enter-flash        # only enter ROM download mode
 make -f test/Makefile flash   # idf.py flash over the USB-Serial/JTAG port
 ```
 
-The flashing workflow itself is covered by a host unit suite:
+The flashing workflow is independent of device identity: it never validates
+`device_id`, `device_type`, board identity, installed firmware identity or
+firmware version (see the flashing policy in `CLAUDE.md`). It is covered by a
+host unit suite:
 
 ```sh
 python3 scripts/test_flash.py

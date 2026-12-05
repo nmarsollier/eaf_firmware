@@ -585,11 +585,14 @@ the §6 Alpaca error mapping. FAN/AMB stay on JSON.
 
 ## 11. Button-less flashing
 
-Preserved; the command is now CSV. `make flash`: build → `0,<id>,2\n` (HANDSHAKE)
-→ expect `0,<id>,0,2,1,eaf,…` → `22,<id2>\n` (BOOTLOADER) → expect
+Preserved; the command is now CSV. `make flash`: build → `0,<id>,2\n` (HANDSHAKE,
+used only to authorize the session so BOOTLOADER can be sent; the response's
+`device_type`/`device_id`/`firmware_version` are **not** validated — flashing is
+independent of device identity) → `22,<id2>\n` (BOOTLOADER) → expect
 `22,<id2>,0\n` → wait for the ESP32-S3 ROM handshake (esptool `read-mac`,
-`--no-reset --no-stub --connect-attempts 1`). A missing `22,<id2>,0` is accepted
-only if the ROM responds; an explicit rejection or `result=3` aborts.
+`--no-reset --no-stub --connect-attempts 1`, used purely as a ROM-communication
+check). A missing `22,<id2>,0` is accepted only if the ROM responds; an explicit
+rejection (a nonzero result, including `result=3`) aborts.
 `make flash-download` / `make enter-flash` are unchanged.
 
 **JSON→CSV bootstrap.** The first CSV firmware must be flashed with

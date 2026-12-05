@@ -6,6 +6,19 @@ Reference board for this firmware.
 - Board label: ESP32-S3 Super Mini
 - SoC: ESP32-S3 (Xtensa LX7)
 
+## Components
+
+| Component | Part |
+|---|---|
+| Motor | NEMA 11 <https://www.amazon.com/dp/B0FHHSVXQ7> |
+| Driver | TMC2209 <https://www.amazon.com/gp/aw/d/B08WZFK9KT> |
+| Step-down | LM2596 <https://www.amazon.com/gp/aw/d/B0GZ524QTV> |
+
+The microcontroller is the ESP32-S3 Super Mini above. 12 V feeds the TMC2209 and
+the ESP; the ESP is also powered over USB, or from 5 V stepped down from the 12 V
+rail. The 12 V rail is sensed by probing the TMC2209 over UART once a second — a
+missing response means the rail is down.
+
 ## SoC — ESP32-S3
 
 | Property | Value |

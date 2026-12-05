@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Build first, request download mode, confirm the ROM, then flash one ESP32-S3."""
+"""Build first, request download mode, confirm the ROM, then flash one ESP32-S3.
+
+Flashing is independent of application-level device identity: this script never
+validates device_id, device_type, board identity or firmware version, and does
+not check that the installed firmware or its protocol matches the firmware being
+flashed. The operator connects the intended ESP32 and selects the firmware; the
+script only performs the operations needed to flash it (port availability,
+protocol communication, ROM entry/detection, and the build/flash results).
+"""
 import argparse
 import glob
 import json
@@ -48,6 +56,8 @@ def read_frame(connection, deadline):
 
 
 def send_bootloader(port):
+    # No identity validation: send the bootloader action directly to whatever
+    # JSON device answers; the operator selected the firmware (flashing policy).
     request_id = secrets.randbelow(0xFFFFFFFF) + 1
     session = secrets.token_hex(8)
     body = json.dumps({"proto": 2, "type": "action", "id": request_id,
@@ -78,7 +88,8 @@ def send_bootloader(port):
 
 
 def probe_rom(port, timeout):
-    # No reset and no RAM stub: only synchronize with the ROM and read its MAC.
+    # No reset and no RAM stub: only synchronize with the ROM. The MAC is read
+    # purely as a ROM-communication check and never used for identity validation.
     result = subprocess.run(
         [sys.executable, "-m", "esptool", "--chip", "esp32s3", "--port", port,
          "--before", "no-reset", "--after", "no-reset", "--no-stub",
