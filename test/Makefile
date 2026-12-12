@@ -2,7 +2,9 @@
 #
 #   make flash         flash the firmware
 
-PORT   ?= /dev/cu.usbserial-1410      # USB-Serial/JTAG (flash/monitor)
+# USB-Serial/JTAG port — pass it explicitly:
+#   make -f test/Makefile flash PORT=/dev/cu.usbserial-XXXX
+PORT ?=
 
 .PHONY: flash
 

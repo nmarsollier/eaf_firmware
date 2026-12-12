@@ -12,11 +12,10 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_PARTITION_TABLE_FILENAME="partitions_singleapp_large.csv"
 
-# TinyUSB: CDC-ACM serial device (the focuser's only USB interface).
-CONFIG_TINYUSB_CDC_ENABLED=y
-CONFIG_TINYUSB_CDC_RX_BUFSIZE=2048
-CONFIG_TINYUSB_CDC_TX_BUFSIZE=2048
-CONFIG_TINYUSB_CDC_EP_BUFSIZE=512
+# TinyUSB: NCM network mode (USB Ethernet gadget).
+CONFIG_TINYUSB_NET_MODE_NCM=y
+CONFIG_TINYUSB_NCM_OUT_NTB_BUFF_MAX_SIZE=5120
+CONFIG_TINYUSB_NCM_IN_NTB_BUFF_MAX_SIZE=5120
 
 # TinyUSB: custom USB descriptors
 # (disable the default VID/PID so the custom values below take effect)
@@ -25,9 +24,22 @@ CONFIG_TINYUSB_DESC_USE_DEFAULT_PID=n
 CONFIG_TINYUSB_DESC_CUSTOM_VID=0x303A
 CONFIG_TINYUSB_DESC_CUSTOM_PID=0x4001
 CONFIG_TINYUSB_DESC_MANUFACTURER_STRING="Nestor Marsollier"
-CONFIG_TINYUSB_DESC_PRODUCT_STRING="Focuser Serial"
+CONFIG_TINYUSB_DESC_PRODUCT_STRING="EAF USB Ethernet"
 CONFIG_TINYUSB_DESC_SERIAL_STRING="000001"
-CONFIG_TINYUSB_DESC_CDC_STRING="Focuser Serial"
+
+# LWIP: more sockets for the Alpaca HTTP server.
+CONFIG_LWIP_MAX_SOCKETS=32
+
+# LWIP: more active TCP connections — rapid Alpaca polling exhausts the
+# default pool (FIN_WAIT_2/TIME_WAIT).
+CONFIG_LWIP_MAX_ACTIVE_TCP=48
+
+# CPU affinity: keep the network stack on CPU 0 (CPU 1 owns the motion task).
+CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
+
+# Task watchdog: under sustained network load every network task runs on CPU 0,
+# so the idle task legitimately starves — not a hang.
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
 
 # Compiler: performance optimization (-O2) instead of debug (-Og)
 CONFIG_COMPILER_OPTIMIZATION_PERF=y

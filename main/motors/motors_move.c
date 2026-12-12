@@ -70,10 +70,6 @@ static MotorResultCode motors_move_enqueue(int64_t target_steps, bool relative,
     return MOTOR_OK;
 }
 
-MotorResultCode motors_move_to(int64_t position) {
-    return motors_move_enqueue(position, false, 0, false, NULL);
-}
-
 MotorResultCode motors_move_by(int64_t steps, int64_t expected_counter,
                                bool has_expected, int64_t *position_out) {
     return motors_move_enqueue(steps, true, expected_counter, has_expected,

@@ -1,5 +1,5 @@
 #pragma once
 
-void setup_init(void);
+void runtime_init(void);
 
-void setup_runtime_start(void);
+void runtime_start(void);

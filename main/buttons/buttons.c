@@ -61,7 +61,3 @@ void buttons_update(void) {
         (void) motors_set_enabled(enabled);
     }
 }
-
-bool buttons_focuser_enable_pressed(void) {
-    return s_focuser_button.pressed;
-}

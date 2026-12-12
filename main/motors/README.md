@@ -42,7 +42,7 @@ and never the reverse:
    must be a mutex, not the spinlock.
 2. **`motors_state_lock`** (spinlock) — guards `MotorsState` (`status`,
    `position`, `counter_valid`, `reservation_generation`) and the shared flags
-   (`s_enabled`, `s_hardware_fault`, `s_power_ok`). Short critical sections only;
+   (`s_enabled`, `s_hardware_fault`). Short critical sections only;
    no blocking, no FreeRTOS calls inside.
 
 The motion task never takes the control mutex, so a control operation waiting on
@@ -50,7 +50,7 @@ it cannot deadlock.
 
 Ownership:
 
-- `s_enabled`, `s_hardware_fault`, `s_power_ok` — read/written under
+- `s_enabled`, `s_hardware_fault` — read/written under
   `motors_state_lock` (getters take the lock; `motors_has_hardware_fault_locked`
   is the lock-held variant).
 - `s_power_fault` — owned by `motors_update_power` (under the control mutex) plus

@@ -9,7 +9,6 @@ set(main_srcs
 
         "tmc/tmc_init.c"
         "tmc/tmc_get_initialized.c"
-        "tmc/tmc_status.c"
 
         "motors/motors_init.c"
         "motors/motors_hw.c"
@@ -24,32 +23,36 @@ set(main_srcs
         "motors/motors_stop.c"
         "motors/motors_enable.c"
 
+        "ds18b20/ds18b20_init.c"
+        "ds18b20/ds18b20_read.c"
+        "ds18b20/ds18b20_parse.c"
+
         "buttons/buttons.c"
+
+        "usb_net/usb_net_init.c"
+        "usb_net/usb_net_data.c"
+        "usb_net/usb_net_tx.c"
+        "usb_net/usb_net_descriptors.c"
+
+        "udp_alpaca/udp_alpaca.c"
+
+        "bootloader/bootloader.c"
+
+        "alpaca_bridge/alpaca_bridge.c"
+
+        "rest_alpaca/rest_alpaca_helpers.c"
+        "rest_alpaca/rest_alpaca_server.c"
+        "rest_alpaca/rest_alpaca_common.c"
+        "rest_alpaca/rest_alpaca_properties.c"
+        "rest_alpaca/rest_alpaca_methods.c"
+        "rest_alpaca/rest_alpaca_devicestate.c"
+        "rest_alpaca/rest_alpaca_management.c"
+        "rest_alpaca/rest_alpaca_service.c"
+        "rest_alpaca/rest_alpaca_switch.c"
 
         "runtime/runtime_setup.c"
         "runtime/runtime_loop.c"
 )
-
-# USB transport + protocol: built only when TinyUSB CDC is enabled. The debug
-# build (TinyUSB disabled) uses the USB-Serial/JTAG console instead.
-if(CONFIG_TINYUSB_CDC_ENABLED)
-        list(APPEND main_srcs
-                "usb_cdc/usb_cdc_init.c"
-                "usb_cdc/usb_cdc_rx.c"
-                "usb_cdc/usb_cdc_tx.c"
-
-                "proto/proto_init.c"
-                "proto/proto_frame.c"
-                "proto/proto_line.c"
-                "proto/proto_csv.c"
-                "proto/proto_dispatch.c"
-                "proto/proto_session.c"
-                "proto/proto_operation.c"
-                "proto/proto_capabilities.c"
-                "proto/proto_state.c"
-                "proto/proto_action.c"
-        )
-endif()
 
 idf_component_register(
         SRCS ${main_srcs}
@@ -60,14 +63,21 @@ idf_component_register(
         "led"
         "tmc"
         "motors"
-        "usb_cdc"
-        "proto"
+        "ds18b20"
         "buttons"
+        "usb_net"
+        "udp_alpaca"
+        "bootloader"
+        "alpaca_bridge"
+        "rest_alpaca"
         "runtime"
 
         REQUIRES
         esp_timer
         nvs_flash
+        esp_http_server
+        esp_netif
+        esp_event
         esp_driver_gpio
         esp_driver_uart
         esp_driver_rmt

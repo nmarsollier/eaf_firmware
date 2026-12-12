@@ -8,12 +8,10 @@
 #include "freertos/task.h"
 
 #include "buttons.h"
+#include "ds18b20.h"
 #include "led.h"
 #include "motors.h"
 #include "tmc.h"
-#if CONFIG_TINYUSB_CDC_ENABLED
-#include "proto.h"
-#endif
 
 #define MAIN_LOOP_PERIOD_MS     200
 #define MAIN_TASK_STACK_SIZE    4096
@@ -39,9 +37,7 @@ static void main_loop_task(void *arg) {
         }
 
         buttons_update();
-#if CONFIG_TINYUSB_CDC_ENABLED
-        proto_poll();
-#endif
+        ds18b20_update();
         led_update();
         vTaskDelay(period);
     }
@@ -52,7 +48,7 @@ static void main_loop_task(void *arg) {
  *
  * Objective: delegate continuous operation to a dedicated FreeRTOS task.
  */
-void setup_runtime_start(void) {
+void runtime_start(void) {
     xTaskCreatePinnedToCore(
         main_loop_task,
         "main_loop",
@@ -60,6 +56,6 @@ void setup_runtime_start(void) {
         NULL,
         MAIN_TASK_PRIORITY,
         NULL,
-        1);  /* CPU 1 — keep sensor I/O (ADC/I2C) off CPU 0 so a stuck read
-              * never blocks the RX task (CPU 0, prio 19). */
+        1);  /* CPU 1 — the motion task (priority 23) also runs here; CPU 0
+              * hosts the network stack (tcpip/httpd/USB). */
 }

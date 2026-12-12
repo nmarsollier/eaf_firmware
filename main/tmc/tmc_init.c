@@ -86,6 +86,10 @@ static bool tmc_mres_to_microsteps(uint8_t mres, uint16_t *microsteps) {
 
 static const char *TAG = "TMC_INIT";
 
+/* Set when the UART setup or the driver init fails; tmc_configure_drivers()
+ * skips the driver init when it is already set. */
+static bool s_init_failed = false;
+
 /* ── Per-axis configuration ────────────────────────────────── */
 
 typedef struct {
@@ -318,8 +322,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
     uint32_t gconf_mask = (1U << 7) | (1U << 6) | (1U << 2);
     result = tmc_write_verified(axis, TMC_REG_GCONF, gconf, gconf_mask, &verify);
     if (result != ESP_OK) {
-        tmc_status = TMC_ERROR;
-        tmc_error = TMC_ERROR_GCONF_WRITE;
+        s_init_failed = true;
         ESP_LOGE(TAG, "%s: GCONF write/verify failed (0x%08lX)", axis->name, (unsigned long)verify);
         return result;
     }
@@ -333,8 +336,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
                         | (1U << 16);                  /* IHOLDDELAY = 1 */
     result = tmc_write_only_verified(axis, TMC_REG_IHOLD_IRUN, ihold_irun);
     if (result != ESP_OK) {
-        tmc_status = TMC_ERROR;
-        tmc_error = TMC_ERROR_IHOLD_WRITE;
+        s_init_failed = true;
         ESP_LOGE(TAG, "%s: IHOLD_IRUN write not accepted", axis->name);
         return result;
     }
@@ -351,8 +353,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
                            | (0xFU << 24) | (1U << 28);
     result = tmc_write_verified(axis, TMC_REG_CHOPCONF, chopconf, chopconf_mask, &verify);
     if (result != ESP_OK) {
-        tmc_status = TMC_ERROR;
-        tmc_error = TMC_ERROR_CHOPCONF_VERIFY;
+        s_init_failed = true;
         ESP_LOGE(TAG, "%s: CHOPCONF write/verify failed (0x%08lX)", axis->name, (unsigned long)verify);
         return result;
     }
@@ -366,8 +367,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
     /* ── TPWMTHRS (write-only): 0 → stay in StealthChop at any speed ── */
     result = tmc_write_only_verified(axis, TMC_REG_TPWMTHRS, TMC_TPWMTHRS_VALUE);
     if (result != ESP_OK) {
-        tmc_status = TMC_ERROR;
-        tmc_error = TMC_ERROR_TPWMTHRS_WRITE;
+        s_init_failed = true;
         ESP_LOGE(TAG, "%s: TPWMTHRS write not accepted", axis->name);
         return result;
     }
@@ -386,8 +386,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
                           | (0x3U << 20) | (0xFU << 24) | (0xFU << 28);
     result = tmc_write_verified(axis, TMC_REG_PWMCONF, pwmconf, pwmconf_mask, &verify);
     if (result != ESP_OK) {
-        tmc_status = TMC_ERROR;
-        tmc_error = TMC_ERROR_PWMCONF_VERIFY;
+        s_init_failed = true;
         ESP_LOGE(TAG, "%s: PWMCONF write/verify failed (0x%08lX)", axis->name, (unsigned long)verify);
         return result;
     }
@@ -412,8 +411,6 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
     }
 
     tmc2209_set_initialized(true);
-    tmc_status = TMC_OK;
-    tmc_error = TMC_ERROR_NONE;
 
     ESP_LOGI(TAG, "%s: init complete (µsteps=%u, irun=%u, ihold=%u)",
              axis->name, verified_msteps, axis->irun, axis->ihold);
@@ -423,8 +420,7 @@ static esp_err_t tmc_init_driver(const TmcAxis *axis)
 /* ── Shared init helpers ───────────────────────────────────── */
 
 static void tmc_reset_diagnostics(void) {
-    tmc_status = TMC_NOT_INIT;
-    tmc_error = TMC_ERROR_NONE;
+    s_init_failed = false;
 }
 
 static void tmc_enable_driver(void) {
@@ -440,7 +436,7 @@ static esp_err_t tmc_configure_drivers(void) {
 
     bool all_ok = true;
     for (size_t i = 0; i < sizeof(tmc_axes) / sizeof(tmc_axes[0]); i++) {
-        if (tmc_status == TMC_ERROR) {
+        if (s_init_failed) {
             all_ok = false;  /* UART setup already failed for this axis */
             continue;
         }
@@ -484,8 +480,7 @@ esp_err_t tmc2209_hw_init(void)
 
         result = uart_driver_install(axis->uart_num, 512, 512, 0, NULL, 0);
         if (result != ESP_OK) {
-            tmc_status = TMC_ERROR;
-            tmc_error = TMC_ERROR_UART;
+            s_init_failed = true;
             ESP_LOGE(TAG, "%s: uart_driver_install failed: %s",
                      axis->name, esp_err_to_name(result));
             continue;
@@ -493,8 +488,7 @@ esp_err_t tmc2209_hw_init(void)
 
         result = uart_param_config(axis->uart_num, &config);
         if (result != ESP_OK) {
-            tmc_status = TMC_ERROR;
-            tmc_error = TMC_ERROR_UART;
+            s_init_failed = true;
             ESP_LOGE(TAG, "%s: uart_param_config failed: %s",
                      axis->name, esp_err_to_name(result));
             continue;
@@ -504,8 +498,7 @@ esp_err_t tmc2209_hw_init(void)
         result = uart_set_pin(axis->uart_num, axis->tx_gpio, axis->rx_gpio,
                               UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
         if (result != ESP_OK) {
-            tmc_status = TMC_ERROR;
-            tmc_error = TMC_ERROR_UART;
+            s_init_failed = true;
             ESP_LOGE(TAG, "%s: uart_set_pin failed: %s",
                      axis->name, esp_err_to_name(result));
             continue;

@@ -26,25 +26,6 @@ MotorsStatus motors_status_get(void) {
     return status;
 }
 
-const char *motors_status_to_string(MotorsStatus status) {
-    switch (status) {
-        case MOTORS_STATUS_DISABLED:
-            return "disabled";
-        case MOTORS_STATUS_READY:
-            return "ready";
-        case MOTORS_STATUS_QUEUED:
-            return "queued";
-        case MOTORS_STATUS_MOVING:
-            return "moving";
-        case MOTORS_STATUS_STOPPING:
-            return "stopping";
-        case MOTORS_STATUS_ERROR:
-            return "error";
-        default:
-            return "unknown";
-    }
-}
-
 bool motors_status_is_error(MotorsStatus status) {
     return status == MOTORS_STATUS_ERROR;
 }

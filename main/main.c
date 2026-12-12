@@ -1,25 +1,22 @@
 /* Main - main.c
  *
- * Purpose: initialize the runtime subsystems, wire the serial protocol, then
+ * Purpose: initialize the runtime subsystems, start the Alpaca servers, then
  * start the main loop.
  */
 #include "esp_log.h"
+#include "rest_alpaca.h"
 #include "runtime.h"
-
-#if CONFIG_TINYUSB_CDC_ENABLED
-#include "proto.h"
-#endif
+#include "udp_alpaca.h"
 
 static const char *TAG = "MAIN";
 
 void app_main(void) {
-    setup_init();
+    runtime_init();
 
-#if CONFIG_TINYUSB_CDC_ENABLED
-    proto_init();
-#endif
+    rest_alpaca_server_start();
+    udp_alpaca_start();
 
-    setup_runtime_start();
+    runtime_start();
 
     ESP_LOGI(TAG, "Started");
 }

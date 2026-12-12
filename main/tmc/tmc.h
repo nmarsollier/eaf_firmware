@@ -43,31 +43,3 @@ esp_err_t tmc2209_reinit(void);
  * Used for error-state LED signalling.
  */
 bool tmc2209_is_initialized(void);
-
-/* --------------------------------------------------------------------------
- * Init diagnostics — status and failure reason.
- * -------------------------------------------------------------------------- */
-
-/* Init status. */
-typedef enum {
-    TMC_NOT_INIT = 0,   /* init not run / not reached */
-    TMC_OK,             /* configured and verified */
-    TMC_ERROR,          /* failed — see tmc2209_get_error() */
-} TmcStatus;
-
-/* Failure reason (valid when status == TMC_ERROR). */
-typedef enum {
-    TMC_ERROR_NONE = 0,
-    TMC_ERROR_UART,            /* uart_driver_install / param_config / set_pin */
-    TMC_ERROR_GCONF_WRITE,     /* GCONF write + readback */
-    TMC_ERROR_IHOLD_WRITE,     /* IHOLD_IRUN write (IFCNT verify) */
-    TMC_ERROR_CHOPCONF_VERIFY, /* CHOPCONF write + readback / MRES mismatch */
-    TMC_ERROR_TPWMTHRS_WRITE,  /* TPWMTHRS write (IFCNT verify) */
-    TMC_ERROR_PWMCONF_VERIFY   /* PWMCONF write + readback */
-} TmcError;
-
-TmcStatus tmc2209_get_status(void);
-TmcError  tmc2209_get_error(void);
-
-const char *tmc2209_status_to_string(TmcStatus status);
-const char *tmc2209_error_to_string(TmcError error);

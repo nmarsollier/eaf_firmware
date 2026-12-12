@@ -1,9 +1,10 @@
 /* Led — led_beacon.c
  *
- * Purpose: beacon animation for the fault state (TMC driver fault).
+ * Purpose: beacon animation for a fault state (motor or temperature sensor).
  *
- * Two quick green blinks, then a pause — like a lighthouse — so a fault is
- * obvious at a glance. Driven by a one-shot esp_timer that re-arms itself.
+ * Two quick blinks, then a pause — like a lighthouse — so a fault is obvious at
+ * a glance. The blink color is set on start. Driven by a one-shot esp_timer that
+ * re-arms itself.
  */
 #include "led_internal.h"
 
@@ -15,13 +16,16 @@ static const uint32_t s_beacon_hold_ms[] = { 200, 100, 200, 900 };
 
 static esp_timer_handle_t s_beacon_timer;
 static unsigned int       s_beacon_phase;
+static uint8_t            s_beacon_r;
+static uint8_t            s_beacon_g;
+static uint8_t            s_beacon_b;
 
 static void beacon_tick(void *arg) {
     (void) arg;
 
     bool on = (s_beacon_phase == 0 || s_beacon_phase == 2);
     if (on) {
-        led_set_color(LED_ERROR_R, LED_ERROR_G, LED_ERROR_B);
+        led_set_color(s_beacon_r, s_beacon_g, s_beacon_b);
     } else {
         led_set_color(0, 0, 0);
     }
@@ -32,12 +36,15 @@ static void beacon_tick(void *arg) {
     esp_timer_start_once(s_beacon_timer, (uint64_t) hold_ms * 1000UL);
 }
 
-void led_beacon_start(void) {
+void led_beacon_start(uint8_t r, uint8_t g, uint8_t b) {
     if (s_beacon_timer) {
         /* Already running — nothing to do. */
         return;
     }
 
+    s_beacon_r = r;
+    s_beacon_g = g;
+    s_beacon_b = b;
     s_beacon_phase = 0;
 
     esp_timer_create_args_t args = {

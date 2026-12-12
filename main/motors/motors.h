@@ -75,15 +75,8 @@ void motors_enter_error_state(void);
  */
 void motors_update_power(bool power_ok);
 
-/* True when the external power rail is present (cached from the last probe). */
-bool motors_has_power(void);
-
 /* Return a snapshot copy of the current MotorsState. */
 MotorsState motors_current_state(void);
-
-/* Move to an absolute position. Returns MOTOR_ERR_LIMIT if `position` is
- * outside the soft limits, MOTOR_ERR_HARDWARE_ERROR in ERROR. */
-MotorResultCode motors_move_to(int64_t position);
 
 /* Move by a relative number of steps, guarded by an expected counter so a
  * focuser moved by a local button (or a re-declared reference) between the
@@ -118,8 +111,6 @@ int64_t motors_max_position(void);
  */
 MotorResultCode motors_set_enabled(bool enabled);
 bool motors_is_enabled(void);
-
-const char *motors_status_to_string(MotorsStatus status);
 
 /* True if `status` is the error state (recoverable power loss or latched
  * hardware fault). */

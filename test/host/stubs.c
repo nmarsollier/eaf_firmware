@@ -240,7 +240,3 @@ esp_err_t tmc2209_hw_init(void) { stub_tmc_initialized = true; return ESP_OK; }
 bool tmc2209_probe(void) { return stub_tmc_initialized; }
 esp_err_t tmc2209_reinit(void) { stub_tmc_initialized = true; return ESP_OK; }
 bool tmc2209_is_initialized(void) { return stub_tmc_initialized; }
-TmcStatus tmc2209_get_status(void) { return stub_tmc_initialized ? TMC_OK : TMC_ERROR; }
-TmcError tmc2209_get_error(void) { return TMC_ERROR_NONE; }
-const char *tmc2209_status_to_string(TmcStatus s) { return s == TMC_OK ? "ok" : "error"; }
-const char *tmc2209_error_to_string(TmcError e) { (void) e; return "none"; }

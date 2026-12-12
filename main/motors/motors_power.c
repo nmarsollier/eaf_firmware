@@ -13,10 +13,6 @@
 
 static const char *TAG = "MOTORS_POWER";
 
-/* Cached power state, from the last TMC probe. Written under motors_state_lock;
- * read via motors_has_power() under the same lock. */
-static bool s_power_ok = true;
-
 /* True when the current ERROR was caused by a power loss (recoverable), as
  * opposed to a hardware fault (unrecoverable). Owned by motors_update_power
  * (under the control mutex) and boot-time init. */
@@ -24,14 +20,6 @@ static bool s_power_fault = false;
 
 void motors_mark_power_fault(void) {
     s_power_fault = true;
-}
-
-bool motors_has_power(void) {
-    bool power;
-    portENTER_CRITICAL(&motors_state_lock);
-    power = s_power_ok;
-    portEXIT_CRITICAL(&motors_state_lock);
-    return power;
 }
 
 /* A power loss admits ERROR and clears counter_valid atomically with the
@@ -43,9 +31,6 @@ void motors_update_power(bool power_ok) {
     if (!motors_control_lock()) {
         return;
     }
-    portENTER_CRITICAL(&motors_state_lock);
-    s_power_ok = power_ok;
-    portEXIT_CRITICAL(&motors_state_lock);
 
     if (!power_ok) {
         if (!s_power_fault) {

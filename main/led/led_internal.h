@@ -33,6 +33,10 @@
 #define LED_ERROR_G         64
 #define LED_ERROR_B         0
 
+#define LED_TEMP_FAULT_R    0
+#define LED_TEMP_FAULT_G    0
+#define LED_TEMP_FAULT_B    64
+
 /* ── Shared state ──────────────────────────────────────────── */
 
 extern LedState led_current_state;
@@ -48,8 +52,8 @@ extern SemaphoreHandle_t led_mutex;
 /* Set the WS2812 color (RGB). */
 void led_set_color(uint8_t r, uint8_t g, uint8_t b);
 
-/* Start / stop the beacon animation (blink, error). */
-void led_beacon_start(void);
+/* Start / stop the beacon animation (blink, in the given color). */
+void led_beacon_start(uint8_t r, uint8_t g, uint8_t b);
 void led_beacon_stop(void);
 
 /* Internal: apply a state transition (green / beacon). Only called from

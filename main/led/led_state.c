@@ -87,7 +87,10 @@ void led_set_state(LedState state) {
         led_set_color(LED_MANUAL_R, LED_MANUAL_G, LED_MANUAL_B);
         break;
     case LED_STATE_ERROR:
-        led_beacon_start();
+        led_beacon_start(LED_ERROR_R, LED_ERROR_G, LED_ERROR_B);
+        break;
+    case LED_STATE_TEMP_FAULT:
+        led_beacon_start(LED_TEMP_FAULT_R, LED_TEMP_FAULT_G, LED_TEMP_FAULT_B);
         break;
     }
 }
