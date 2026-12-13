@@ -1,6 +1,6 @@
 /* Runtime - runtime_setup.c
  *
- * Purpose: initialize the subsystems needed before the runtime loop starts.
+ * Purpose: initialize the subsystems needed before the runtime tasks start.
  */
 #include "runtime.h"
 
@@ -9,6 +9,7 @@
 #include "nvs_flash.h"
 
 #include "buttons.h"
+#include "ds18b20.h"
 #include "led.h"
 #include "motors.h"
 #include "tmc.h"
@@ -24,7 +25,7 @@ static const char *TAG = "RUNTIME_SETUP";
  * Objective: bring the core services, board peripherals, motor subsystem and
  * the USB transport online so the focuser starts in a usable state.
  *
- * LED state is managed exclusively by led_update() in the runtime loop — no
+ * LED state is managed exclusively by led_update() in the peripheral task — no
  * explicit set_state calls here.
  */
 void setup_init(void) {
@@ -47,6 +48,13 @@ void setup_init(void) {
     }
 
     buttons_init();
+
+    /* Temperature sensor (1-wire) — non-fatal: a missing sensor flags a fault. */
+    esp_err_t ds_err = ds18b20_init();
+    if (ds_err != ESP_OK) {
+        ESP_LOGW(TAG, "DS18B20 init failed: %s — temperature unavailable",
+                 esp_err_to_name(ds_err));
+    }
 
 #if CONFIG_TINYUSB_CDC_ENABLED
     /* USB CDC-ACM transport — the protocol is wired to it by proto_init(). */

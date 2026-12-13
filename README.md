@@ -15,7 +15,10 @@ exposes this link as the Alpaca Focuser V4 interface.
 - Focuser motion: STEP/DIR over RMT with a trapezoidal acceleration ramp.
 - External 12 V detection (the TMC2209 answers a UART probe only when its 12 V rail
   is present).
-- Onboard RGB status LED (green when healthy, green beacon on a rail or driver fault).
+- DS18B20 temperature sensor (1-wire, read every 60 s; the slow conversion is
+  awaited without blocking the focuser control path).
+- Onboard RGB status LED (green healthy, blue manual, green beacon on a motor fault,
+  blue beacon on a temperature-sensor fault).
 - A local focuser enable/disable button.
 
 ## Requirements
@@ -60,8 +63,9 @@ python3 scripts/test_flash.py        # flashing workflow tests
 
 - [CLAUDE.md](CLAUDE.md) — project rules and development guidelines.
 - [docs/PROTO01_SPECIFICATION.md](docs/PROTO01_SPECIFICATION.md) — CSV (PROTO01) protocol.
-- [BOARD.md](BOARD.md) — reference board and pinout.
+- [BOARD.md](docs/BOARD.md) — reference board and pinout.
 - [TMC.md](TMC.md) — TMC2209 driver.
+- [docs/S18B20.md](docs/S18B20.md) — DS18B20 temperature sensor.
 - [main/proto/README.md](main/proto/README.md) — implemented CSV (PROTO01) wire protocol.
 - [main/motors/README.md](main/motors/README.md) — motor subsystem contract.
 - [test/README.md](test/README.md) — detailed test coverage and hardware validation.

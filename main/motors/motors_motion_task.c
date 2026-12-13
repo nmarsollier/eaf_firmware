@@ -25,7 +25,7 @@ void (*motors_test_hook_before_moving)(void) = NULL;
 void (*motors_test_hook_mid_motion)(void) = NULL;
 #endif
 
-#define MOTION_TASK_STACK_WORDS 4096  /* 16 KB */
+#define MOTION_TASK_STACK_BYTES 4096  /* xTaskCreatePinnedToCore stack is in bytes */
 #define MOTION_TASK_PRIORITY    23
 
 /* Steps per batch during the ramp — small batches keep the frequency ramp
@@ -235,7 +235,7 @@ static void motion_task(void *arg) {
 
 esp_err_t motors_motion_task_init(void) {
     if (xTaskCreatePinnedToCore(motion_task, "motors_motion",
-                                MOTION_TASK_STACK_WORDS, NULL,
+                                MOTION_TASK_STACK_BYTES, NULL,
                                 MOTION_TASK_PRIORITY, NULL, 1) != pdPASS) {
         ESP_LOGE(TAG, "failed to create motion task");
         return ESP_FAIL;

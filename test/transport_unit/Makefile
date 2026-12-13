@@ -16,6 +16,12 @@ UBSAN_CFLAGS := $(CFLAGS) -fsanitize=undefined -fno-sanitize-recover=undefined
 SRCS    := $(USB)/usb_cdc_init.c $(USB)/usb_cdc_rx.c $(USB)/usb_cdc_tx.c \
            stubs.c
 
+# Header dependencies (production + stubs): a change to any header recompiles the
+# affected binaries (EAF20).
+HEADERS := \
+  $(USB)/usb_cdc.h $(USB)/usb_cdc_internal.h \
+  $(wildcard $(STUBS)/*.h) $(wildcard $(STUBS)/*/*.h)
+
 .PHONY: test ubsan clean
 
 test: test_transport
@@ -24,10 +30,10 @@ test: test_transport
 ubsan: test_transport_ubsan
 	./test_transport_ubsan
 
-test_transport: test_transport.c $(SRCS) $(USB)/usb_cdc.h $(USB)/usb_cdc_internal.h
+test_transport: test_transport.c $(SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) test_transport.c $(SRCS) -o $@
 
-test_transport_ubsan: test_transport.c $(SRCS) $(USB)/usb_cdc.h $(USB)/usb_cdc_internal.h
+test_transport_ubsan: test_transport.c $(SRCS) $(HEADERS)
 	$(CC) $(UBSAN_CFLAGS) test_transport.c $(SRCS) -o $@
 
 clean:

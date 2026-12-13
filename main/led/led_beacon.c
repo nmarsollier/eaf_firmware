@@ -1,62 +1,78 @@
 /* Led — led_beacon.c
  *
- * Purpose: beacon animation for the fault state (TMC driver fault).
+ * Purpose: beacon animation for a fault state (motor or temperature sensor).
  *
- * Two quick green blinks, then a pause — like a lighthouse — so a fault is
- * obvious at a glance. Driven by a one-shot esp_timer that re-arms itself.
+ * Two quick blinks, then a pause — like a lighthouse — so a fault is obvious at
+ * a glance. The blink color is set on start. Driven from the peripheral task
+ * (led_beacon_update), not an esp_timer callback, so no potentially-blocking RMT
+ * transmit happens in a timer callback, and the animation cannot race the task
+ * that stops or replaces it (EAF09).
+ *
+ * The animation advances *sequentially* through the four phases — on, off, on,
+ * off — one phase at a time on each update. Deriving the phase from absolute
+ * wall-clock time (elapsed % period) would skip a phase whenever a tick lags past
+ * a 200 ms boundary, merging the two pulses. Advancing one phase per update keeps
+ * the two pulses distinguishable at any runtime cadence.
  */
 #include "led_internal.h"
 
 #include "esp_timer.h"
 
-/* blink -> blink -> pause -> repeat */
-static const uint32_t s_beacon_hold_ms[] = { 200, 100, 200, 900 };
-#define BEACON_STEP_COUNT (sizeof(s_beacon_hold_ms) / sizeof(s_beacon_hold_ms[0]))
+/* blink -> blink -> pause -> repeat. */
+#define BEACON_ON1_MS   200
+#define BEACON_OFF1_MS  100
+#define BEACON_ON2_MS   200
+#define BEACON_OFF2_MS  900
 
-static esp_timer_handle_t s_beacon_timer;
-static unsigned int       s_beacon_phase;
+typedef enum {
+    BEACON_PHASE_ON1 = 0,
+    BEACON_PHASE_OFF1,
+    BEACON_PHASE_ON2,
+    BEACON_PHASE_OFF2,
+} beacon_phase_t;
 
-static void beacon_tick(void *arg) {
-    (void) arg;
+static const int k_beacon_phase_ms[4] = {
+    BEACON_ON1_MS, BEACON_OFF1_MS, BEACON_ON2_MS, BEACON_OFF2_MS,
+};
 
-    bool on = (s_beacon_phase == 0 || s_beacon_phase == 2);
-    if (on) {
-        led_set_color(LED_ERROR_R, LED_ERROR_G, LED_ERROR_B);
-    } else {
-        led_set_color(0, 0, 0);
-    }
+static bool s_beacon_active;
+static beacon_phase_t s_beacon_phase;
+static int64_t s_beacon_phase_start_us;
+static uint8_t s_beacon_r;
+static uint8_t s_beacon_g;
+static uint8_t s_beacon_b;
 
-    uint32_t hold_ms = s_beacon_hold_ms[s_beacon_phase];
-    s_beacon_phase = (s_beacon_phase + 1) % BEACON_STEP_COUNT;
-
-    esp_timer_start_once(s_beacon_timer, (uint64_t) hold_ms * 1000UL);
-}
-
-void led_beacon_start(void) {
-    if (s_beacon_timer) {
-        /* Already running — nothing to do. */
-        return;
-    }
-
-    s_beacon_phase = 0;
-
-    esp_timer_create_args_t args = {
-        .callback = beacon_tick,
-        .arg      = NULL,
-        .name     = "led_beacon",
-    };
-    esp_timer_create(&args, &s_beacon_timer);
-
-    /* Apply the first step immediately and schedule the next. */
-    beacon_tick(NULL);
+bool led_beacon_start(uint8_t r, uint8_t g, uint8_t b) {
+    s_beacon_r = r;
+    s_beacon_g = g;
+    s_beacon_b = b;
+    s_beacon_active = true;
+    s_beacon_phase = BEACON_PHASE_ON1;
+    s_beacon_phase_start_us = esp_timer_get_time();
+    return true;
 }
 
 void led_beacon_stop(void) {
-    if (!s_beacon_timer) {
+    s_beacon_active = false;
+}
+
+void led_beacon_update(void) {
+    if (!s_beacon_active) {
         return;
     }
 
-    esp_timer_stop(s_beacon_timer);
-    esp_timer_delete(s_beacon_timer);
-    s_beacon_timer = NULL;
+    int64_t now = esp_timer_get_time();
+    if (now - s_beacon_phase_start_us >= (int64_t) k_beacon_phase_ms[s_beacon_phase] * 1000) {
+        /* Advance exactly one phase per update; catching up to wall-clock time
+         * would skip a phase (and merge the two pulses) when a tick lags. */
+        s_beacon_phase = (beacon_phase_t) ((s_beacon_phase + 1) % 4);
+        s_beacon_phase_start_us = now;
+    }
+
+    bool on = (s_beacon_phase == BEACON_PHASE_ON1) || (s_beacon_phase == BEACON_PHASE_ON2);
+    if (on) {
+        led_set_color(s_beacon_r, s_beacon_g, s_beacon_b);
+    } else {
+        led_set_color(0, 0, 0);
+    }
 }

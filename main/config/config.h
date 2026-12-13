@@ -32,7 +32,20 @@
  * ========================================================================= */
 
 /* Focuser enable/disable toggle. */
-#define BUTTON_FOCUSER_ENABLE_GPIO  GPIO_NUM_4
+#define BUTTON_FOCUSER_ENABLE_GPIO  GPIO_NUM_8
+
+/* =========================================================================
+ * Temperature sensor — DS18B20-compatible 1-wire (S18B20 TO-92).
+ * ========================================================================= */
+
+/* 1-wire data line. */
+#define DS18B20_GPIO             GPIO_NUM_13
+
+/* Read cadence: a temperature conversion is started at most this often. */
+#define DS18B20_READ_INTERVAL_MS 60000
+
+/* Consecutive failed reads before the sensor is flagged faulty. */
+#define DS18B20_RETRY_COUNT      3
 
 /* =========================================================================
  * Focuser motion profile (tunable).

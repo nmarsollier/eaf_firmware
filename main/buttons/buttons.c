@@ -1,7 +1,7 @@
 /* Buttons — buttons.c — local push button.
  *
  * One push-to-GND button (active-low): the focuser enable/disable toggle. It is
- * read on the runtime loop, debounced, and its press edge triggers the action.
+ * read on the control task, debounced, and its press edge triggers the action.
  */
 #include "buttons.h"
 
@@ -11,7 +11,7 @@
 #include "motors.h"
 
 /* Samples a level change must persist before it is accepted. At the 200 ms
- * runtime-loop cadence contact bounce (a few ms) never spans a full sample, so
+ * control-task cadence contact bounce (a few ms) never spans a full sample, so
  * one sample is enough to reject glitches while keeping the press responsive. */
 #define BUTTON_DEBOUNCE_SAMPLES 1
 

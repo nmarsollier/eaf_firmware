@@ -3,7 +3,7 @@
  * A finite operation (a focuser move) advances idle → running → completed (or
  * cancelled on stop/disable, failed on a hardware fault).  The STATE handler
  * reports the last lifecycle so the host can reconcile after a disconnect.
- * s_op is shared between the request (RX) task and the runtime loop, so every
+ * s_op is shared between the request (RX) task and the control task, so every
  * access is serialised by s_op_lock.
  */
 #include "proto_internal.h"

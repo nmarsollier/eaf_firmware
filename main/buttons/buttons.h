@@ -14,7 +14,7 @@
 
 void buttons_init(void);
 
-/* Sample, debounce and act on the button. Called from the runtime loop. */
+/* Sample, debounce and act on the button. Called from the control task. */
 void buttons_update(void);
 
 bool buttons_focuser_enable_pressed(void);

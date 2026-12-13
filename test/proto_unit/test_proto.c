@@ -266,6 +266,22 @@ static void test_writer(void) {
     CHECK(strcmp(buf, "2,1,0,0,1,1234567890,-9876543210,1,eaf") == 0);
 }
 
+static void test_writer_f32(void) {
+    char buf[64];
+    proto_csv_writer_t w;
+
+    proto_csv_writer_init(&w, buf, sizeof(buf));
+    proto_csv_writer_append(&w, "2,1,0");
+    proto_csv_put_f32(&w, 20.5f, 2);
+    CHECK(!w.overflow);
+    CHECK(strcmp(buf, "2,1,0,20.50") == 0);
+
+    /* Negative value, fixed two decimals. */
+    proto_csv_writer_init(&w, buf, sizeof(buf));
+    proto_csv_put_f32(&w, -3.75f, 2);
+    CHECK(strcmp(buf, "-3.75") == 0);
+}
+
 static void test_writer_truncation(void) {
     char buf[8];
     proto_csv_writer_t w;
@@ -326,6 +342,7 @@ int main(void) {
     test_bool();
     test_numeric_length_limit();
     test_writer();
+    test_writer_f32();
     test_writer_truncation();
     test_put_text_encoding();
 

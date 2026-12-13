@@ -31,22 +31,26 @@ Desktop app (Go) (Alpaca/UI) → USB CDC-ACM → Proto → Focuser → TMC2209/G
 - **tmc** (`main/tmc/`) — TMC2209 (single-wire UART + EN).
 - **motors** (`main/motors/`) — focuser motion (STEP/DIR, RMT, ramp).
 - **usb_cdc** (`main/usb_cdc/`) — USB CDC-ACM transport.
-- **proto** (`main/proto/`) — `proto=2` protocol (framing, dispatch, handlers).
+- **proto** (`main/proto/`) — CSV (PROTO01 v3) protocol (framing, dispatch, handlers).
 - **buttons** (`main/buttons/`) — local button (focuser enable/disable).
-- **runtime** (`main/runtime/`) — init and main loop.
+- **ds18b20** (`main/ds18b20/`) — 1-wire temperature sensor (state machine + recovery).
+- **runtime** (`main/runtime/`) — init and the two periodic tasks (control + peripheral).
 
 ## Current state
 
 Implemented: `led` (onboard RGB status LED), `tmc` (TMC2209; a periodic UART probe
 doubles as the 12 V sense), `motors` (motion + power gating), `usb_cdc` (transport),
-`proto` (CSV PROTO01 protocol, `device_id="eaf"`, with
-handshake/capabilities/state/stop/move/reset/enable/bootloader handlers) and
-`buttons` (local focuser enable/disable toggle).
+`proto` (CSV PROTO01 v3 protocol, `device_id="eaf"`, with
+handshake/capabilities/state/stop/move/reset/enable/bootloader handlers),
+`buttons` (local focuser enable/disable toggle) and `ds18b20` (optional 1-wire
+temperature sensor — read every 60 s, flagged faulty after three consecutive
+failed reads; its absence never blocks focuser motion).
 
-LED behaviour: the onboard RGB LED is green when healthy and green-beacons on a
-missing 12 V rail or a TMC driver fault.
+LED behaviour: the onboard RGB LED is green when healthy, blue when the focuser
+is disabled for manual focus, green-beacons on a missing 12 V rail or a TMC
+driver fault, and blue-beacons on a temperature-sensor fault.
 
-One physical button is wired (push-to-GND on `BUTTON_FOCUSER_ENABLE_GPIO`, GPIO 4):
+One physical button is wired (push-to-GND on `BUTTON_FOCUSER_ENABLE_GPIO`, GPIO 8):
 focuser enable/disable toggle.
 
 Pending: events/extended session, `config/set` with persistence, and the Go
@@ -115,6 +119,8 @@ project rules and development guidelines.
 - Header documentation describes the business problem or use case the function
   solves, not implementation details.
 - Only comment code when it is hard for a human to understand.
+- When documenting a parameter that has a named constant, reference the
+  constant's name (e.g. `BUTTON_FOCUSER_ENABLE_GPIO`), never its literal value.
 - Code, comments and documentation (`.c`, `.h` and `.md`) are written in English.
 
 ## Code conventions

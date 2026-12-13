@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "ds18b20.h"
 #include "motors.h"
 #include "tmc.h"
 #include "proto_line.h"
@@ -106,6 +107,26 @@ int64_t motors_max_position(void) {
 /* ── tmc stub ────────────────────────────────────────────────────── */
 
 bool tmc2209_is_initialized(void) { return true; }
+
+/* ── ds18b20 stub ────────────────────────────────────────────────── */
+
+static Ds18b20State s_sensor_state = {
+    .valid = true,
+    .temperature_c = 20.5f,
+    .fault = false,
+};
+
+void ds18b20_get_state(Ds18b20State *out) {
+    if (out != NULL) {
+        *out = s_sensor_state;
+    }
+}
+
+void stub_ds18b20_set(bool valid, float temperature_c, bool fault) {
+    s_sensor_state.valid = valid;
+    s_sensor_state.temperature_c = temperature_c;
+    s_sensor_state.fault = fault;
+}
 
 /* ── ESP / CDC stubs ─────────────────────────────────────────────── */
 

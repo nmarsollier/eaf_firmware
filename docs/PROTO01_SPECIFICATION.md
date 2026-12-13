@@ -15,7 +15,7 @@ result codes `0–4` are normative in
 This document defines only the EAF-specific contract: the command catalog,
 enums, domain result codes, domain semantics, flashing and tests.
 
-Retained and closed: wire protocol version **`2`**, **`device_type=1`** meaning
+Retained and closed: wire protocol version **`3`**, **`device_type=1`** meaning
 ACCESSORY, **`device_id="eaf"`**, a **decimal uint32 `boot_id`**, and command ids
 **`0/1/2/10/17/18/21/22`**.
 
@@ -68,7 +68,8 @@ The following are defined in `PROTO01_COMMON.md` and are EAF-normative:
 
 **EAF-specific deltas (kept here):** handshake field values (§3), the idempotency
 cache *scope* (§8), the device result codes and enums (§6, §7), numeric widths
-(§5 field types), and the "no float parser" fact (EAF has no float fields).
+(§5 field types), and the float scope (EAF parses no float *request*; STATE
+serializes one fixed-decimal temperature float).
 
 ---
 
@@ -78,25 +79,25 @@ Command `0`, shape per `PROTO01_COMMON.md` §2.
 
 | Field | EAF value |
 |---|---|
-| `proto` | `2` |
+| `proto` | `3` |
 | `device_type` | `1` (accessory) |
 | `device_id` | `eaf` |
 | `firmware_version` | build value, currently `"0.1.0"` (not a protocol constant) |
 | `boot_id` | decimal uint32 (was 8-hex string — `proto_session.c` `proto_boot_id_str`) |
 
-`proto` (`2`) is the fixed wire-protocol version; `firmware_version` is a
+`proto` (`3`) is the fixed wire-protocol version; `firmware_version` is a
 **build value** — the current `"0.1.0"` is a hard-coded literal in
 `proto_capabilities.c` and should become a named build macro (as the mount's
 `MOUNT_FIRMWARE_VERSION`).
 
-The gateway announces Alpaca `Connected` only after `result=0`, `proto==2`,
+The gateway announces Alpaca `Connected` only after `result=0`, `proto==3`,
 `device_type==1`, `device_id=="eaf"`. Authorization revocation on failed or
 identifiable malformed handshakes, with the cache preserved until teardown, is
 per `PROTO01_COMMON.md` §2.
 
 ```
-0,1,2\n            →  0,1,0,2,1,eaf,0.1.0,383890973\n
-0,1,1\n            →  0,1,3,2\n
+0,1,3\n            →  0,1,0,3,1,eaf,0.1.0,383890973\n
+0,1,1\n            →  0,1,3,3\n
 ```
 
 ---
@@ -133,7 +134,7 @@ Arity is the number of fields after `cmd,id` (request) or after `cmd,id,result`
 |---|---|---|---|---|---|
 | 0 | HANDSHAKE | 1 (`client_proto`) | 5 | no | §3 |
 | 1 | CAPABILITIES | 0 | 8 | no | §5.1 |
-| 2 | STATE | 0 | 9 | no | §5.2 |
+| 2 | STATE | 0 | 12 | no | §5.2 |
 | 10 | STOP | 0 | 0 | yes | §5.4 |
 | 17 | RESET | 0 | 0 | yes | §5.6 |
 | 18 | MOVE | 2 (`delta_steps`,`expected_counter`) | 0 | yes | §5.3 |
@@ -173,7 +174,7 @@ Identity is in the handshake.
 
 Request: `2,<id>` — Response: `2,<id>,0,` then:
 
-`<boot_id>,<state>,<counter_steps>,<counter_valid>,<enabled>,<power>,<driver_ok>,<fault>,<op_status>`
+`<boot_id>,<state>,<counter_steps>,<counter_valid>,<enabled>,<power>,<driver_ok>,<fault>,<op_status>,<temp_valid>,<temp_c>,<sensor_fault>`
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -186,6 +187,9 @@ Request: `2,<id>` — Response: `2,<id>,0,` then:
 | `driver_ok` | 0/1 | TMC2209 initialised |
 | `fault` | enum §7.2 | `0` none, `1` recoverable, `2` latched |
 | `op_status` | enum §7.2 | last operation lifecycle |
+| `temp_valid` | 0/1 | a valid (CRC-checked) temperature is cached |
+| `temp_c` | float (2 decimals) | temperature in °C; `0.00` placeholder when `temp_valid=0` |
+| `sensor_fault` | 0/1 | sensor repeatedly failed (drives the blue LED beacon) |
 
 `fault` is a **three-value code**, not a boolean, preserving the recoverable-vs-
 latched distinction without increasing arity:
@@ -209,7 +213,9 @@ status, `counter_valid` under one spinlock), `tmc2209_is_initialized()`, and
 individually atomic (no torn values); the three are not under one lock, so a
 transition between reads can leave a momentarily stale combination. This is
 strictly more consistent than the current two-request `Status()`
-(`internal/eaf/status.go:39-62`).
+(`internal/eaf/status.go:39-62`). The temperature is read as its own coherent
+snapshot (`ds18b20_get_state`: `valid`, `temperature_c`, `fault` under one
+spinlock).
 
 `config_rev` and `uptime_ms` are **not** carried: EAF has no config writes, and
 the gateway reads neither field (they appear only in the dropped mock `config`
@@ -328,10 +334,10 @@ not a sequential session transcript. (A `busy`, `disabled` and `error` MOVE with
 the same id cannot all occur in one session; they are separate cases.)
 
 ```
-# HANDSHAKE compatible:        0,1,2\n            →  0,1,0,2,1,eaf,0.1.0,383890973\n
-# HANDSHAKE incompatible:      0,1,1\n            →  0,1,3,2\n
-# CAPABILITIES:                1,2\n              →  1,2,0,EAF,63,16,1000,100000,100000,0,200000\n
-# STATE (ready @ reference):   2,3\n              →  2,3,0,383890973,0,100000,1,1,1,1,0,0\n
+# HANDSHAKE compatible:        0,1,3\n            →  0,1,0,3,1,eaf,0.1.0,383890973\n
+# HANDSHAKE incompatible:      0,1,1\n            →  0,1,3,3\n
+# CAPABILITIES:                1,2\n              →  1,2,0,EAF,575,16,1000,100000,100000,0,200000\n
+# STATE (ready @ reference):   2,3\n              →  2,3,0,383890973,0,100000,1,1,1,1,0,0,1,20.50,0\n
 # MOVE:                        18,4,-320,100000\n →  18,4,0\n
 # MOVE COUNTER_CHANGED:        18,4,-320,99999\n  →  18,4,31\n
 # MOVE delta out of range:     18,4,5000000000,100000\n → 18,4,18\n
@@ -352,7 +358,7 @@ the same id cannot all occur in one session; they are separate cases.)
 # unknown command:             99,1\n             →  99,1,1\n
 ```
 
-`flags=63` reflects the approved `local_buttons=true` (§7.3).
+`flags=575` reflects `local_buttons` and `temperature_sensor` (§7.3).
 
 ---
 
@@ -428,8 +434,9 @@ Wire-stable, independent of internal C enum numbering.
 | 6 | encoder | 0 |
 | 7 | home_sensor | 0 |
 | 8 | temp_comp | 0 |
+| 9 | temperature_sensor | 1 |
 
-Value = `63` (was `47` while `local_buttons` was incorrectly `0`).
+Value = `575` (was `63` before `temperature_sensor`).
 
 ---
 
@@ -598,7 +605,7 @@ the §6 Alpaca error mapping. FAN/AMB stay on JSON.
 
 ## 11. Button-less flashing
 
-Preserved; the command is now CSV. `make flash`: build → `0,1,2\n` (HANDSHAKE,
+Preserved; the command is now CSV. `make flash`: build → `0,1,3\n` (HANDSHAKE,
 used only to authorize the session so BOOTLOADER can be sent; the response's
 `device_type`/`device_id`/`firmware_version` are **not** validated — flashing is
 independent of device identity) → `22,2\n` (BOOTLOADER) → expect `22,2,0\n` →
@@ -736,8 +743,8 @@ common document): `INTERNAL=4` as a common code, and the decoded-text
 
 - **F1 (EAF)** — `local_buttons=false` despite a wired, handled button
   (`proto_capabilities.c:28` vs `buttons.c`). Approved: `local_buttons=true`.
-- **F2 (EAF)** — README/CLAUDE.md say button GPIO 8; `config.h` says GPIO 4.
-  Doc-only.
+- **F2 (EAF)** — button GPIO was inconsistent (docs vs `config.h`); resolved on
+  GPIO 8 (the approved wiring), with the docs updated to match.
 - **F3 (gateway)** — hard-coded `maxStep`/`maxIncrement` (`position.go:9-12`);
   fixed by §10.3.
 - **F4 (gateway)** — optimistic Position assignment (`focuser.go:40`); fixed by
@@ -759,7 +766,8 @@ common document): `INTERNAL=4` as a common code, and the decoded-text
 
 ### Owner decisions applied (this spec)
 
-`INTERNAL=4` common; STOP→ERROR maps to `13`; `local_buttons=true` (`flags=63`);
+`INTERNAL=4` common; STOP→ERROR maps to `13`; `local_buttons=true` and
+`temperature_sensor=true` (`flags=575`);
 range errors → `18`; removed unused legacy fields; decimal `boot_id`; MaxIncrement
 aligned with the firmware travel range (gateway 100000 cap removed, soft limits
 preserved); MoveTo absolute-destination + Position reporting corrected; STATE

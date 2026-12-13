@@ -34,6 +34,7 @@ extern void stub_motors_set_status(MotorsStatus st);
 extern void stub_motors_set_move_result(MotorResultCode r);
 extern void stub_motors_set_stop_result(MotorResultCode r);
 extern void stub_motors_set_enable_result(MotorResultCode r);
+extern void stub_ds18b20_set(bool valid, float temperature_c, bool fault);
 extern void stub_timer_create_fail(bool fail);
 extern void stub_timer_start_fail(bool fail);
 extern void stub_timer_reset(void);
@@ -60,6 +61,7 @@ static void feed(const char *bytes, size_t len) {
 
 static void reset_session(void) {
     stub_motors_reset();      /* focuser back to ready@reference, results OK */
+    stub_ds18b20_set(true, 20.5f, false);
     stub_timer_reset();
     stub_send_fail(false);
     stub_conn_generation_reset();
@@ -76,13 +78,13 @@ static void reset_session(void) {
 
 static void test_handshake_compatible(void) {
     reset_session();
-    CHECK(strcmp(send("0,1,2\n"), "0,1,0,2,1,eaf,0.1.0,3735928559\n") == 0);
+    CHECK(strcmp(send("0,1,3\n"), "0,1,0,3,1,eaf,0.1.0,3735928559\n") == 0);
     CHECK(proto_session_handshake_done());
 }
 
 static void test_handshake_incompatible(void) {
     reset_session();
-    CHECK(strcmp(send("0,1,1\n"), "0,1,3,2\n") == 0);
+    CHECK(strcmp(send("0,1,1\n"), "0,1,3,3\n") == 0);
     CHECK(!proto_session_handshake_done());
 }
 
@@ -99,7 +101,7 @@ static void test_handshake_gate(void) {
 
 static void test_handshake_revoke(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(proto_session_handshake_done());
     send("0,2,1\n");                       /* incompatible → revoke */
     CHECK(!proto_session_handshake_done());
@@ -108,7 +110,7 @@ static void test_handshake_revoke(void) {
 
 static void test_handshake_malformed_id_revokes(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(proto_session_handshake_done());
     send("0,abc\n");                       /* id unparseable → revoke */
     CHECK(!proto_session_handshake_done());
@@ -117,11 +119,11 @@ static void test_handshake_malformed_id_revokes(void) {
 
 static void test_handshake_collision(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     send("17,5\n");                        /* RESET id=5 → recorded */
     CHECK(g_timer_create_calls == 1);
     /* HANDSHAKE reusing id=5 collides → rejected and revokes. */
-    CHECK(strcmp(send("0,5,2\n"), "0,5,1\n") == 0);
+    CHECK(strcmp(send("0,5,3\n"), "0,5,1\n") == 0);
     CHECK(!proto_session_handshake_done());
 }
 
@@ -129,7 +131,7 @@ static void test_handshake_collision(void) {
 
 static void test_idempotency_replay(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(strcmp(send("18,6,-320,100000\n"), "18,6,0\n") == 0);
     CHECK(g_move_calls == 1);
     CHECK(strcmp(send("18,6,-320,100000\n"), "18,6,0\n") == 0);
@@ -138,7 +140,7 @@ static void test_idempotency_replay(void) {
 
 static void test_idempotency_collision(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     send("18,6,-320,100000\n");
     CHECK(g_move_calls == 1);
     CHECK(strcmp(send("18,6,-100,100000\n"), "18,6,1\n") == 0);
@@ -147,7 +149,7 @@ static void test_idempotency_collision(void) {
 
 static void test_reset_idempotency(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(strcmp(send("17,2\n"), "17,2,0\n") == 0);
     CHECK(g_timer_create_calls == 1);
     CHECK(strcmp(send("17,2\n"), "17,2,0\n") == 0); /* replay */
@@ -156,7 +158,7 @@ static void test_reset_idempotency(void) {
 
 static void test_dispatch_collision_outside_cache(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     send("18,7,-320,100000\n");
     CHECK(g_move_calls == 1);
     CHECK(strcmp(send("2,7\n"), "2,7,1\n") == 0); /* read reusing cached id */
@@ -166,7 +168,7 @@ static void test_dispatch_collision_outside_cache(void) {
 
 static void test_payload_field_errors(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     /* Empty payload field still correlates cmd/id. */
     CHECK(strcmp(send("18,2,-320,\n"), "18,2,1\n") == 0);
     CHECK(strcmp(send("21,2,\n"), "21,2,1\n") == 0);
@@ -174,7 +176,7 @@ static void test_payload_field_errors(void) {
 
 static void test_field_array_overflow(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     /* More fields than PROTO_CSV_MAX_FIELDS: cmd/id still recovered. */
     CHECK(strcmp(send("18,2,-320,100000,1,2,3,4,5,6\n"), "18,2,1\n") == 0);
 }
@@ -196,7 +198,7 @@ static void test_malformed_unrecoverable(void) {
 
 static void test_timeout_recovery(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
 
     feed("1", 1);   /* partial "1" (cmd, no LF) */
     CHECK(g_timer_create_calls == 0);
@@ -217,7 +219,7 @@ static void test_timeout_recovery(void) {
 /* An abandoned partial HANDSHAKE revokes authorization (§6.1). */
 static void test_timeout_abandon_revokes_handshake(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(proto_session_handshake_done());
 
     feed("0,", 2);  /* partial "0," (HANDSHAKE cmd) */
@@ -232,10 +234,10 @@ static void test_timeout_abandon_revokes_handshake(void) {
 
 static void test_response_order(void) {
     reset_session();
-    const char *batch = "0,1,2\n10,2\n18,3,-320,100000\n";
+    const char *batch = "0,1,3\n10,2\n18,3,-320,100000\n";
     feed(batch, strlen(batch));
     CHECK(stub_response_count() == 3);
-    CHECK(strcmp(stub_response_at(0), "0,1,0,2,1,eaf,0.1.0,3735928559\n") == 0);
+    CHECK(strcmp(stub_response_at(0), "0,1,0,3,1,eaf,0.1.0,3735928559\n") == 0);
     CHECK(strcmp(stub_response_at(1), "10,2,0\n") == 0);
     CHECK(strcmp(stub_response_at(2), "18,3,0\n") == 0);
 }
@@ -244,7 +246,7 @@ static void test_response_order(void) {
 
 static void test_rejection_side_effects(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     /* |delta| > UINT32_MAX is rejected before the motors reservation. */
     CHECK(strcmp(send("18,2,5000000000,100000\n"), "18,2,18\n") == 0);
     CHECK(g_move_calls == 0);
@@ -257,7 +259,7 @@ static void test_rejection_side_effects(void) {
 
 static void test_move_result_mapping(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
 
     stub_motors_set_move_result(MOTOR_ERR_LIMIT);
     CHECK(strcmp(send("18,2,10,200000\n"), "18,2,18\n") == 0); /* soft limit */
@@ -275,14 +277,14 @@ static void test_move_result_mapping(void) {
 
 static void test_stop_in_error(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_motors_set_stop_result(MOTOR_ERR_HARDWARE_ERROR);
     CHECK(strcmp(send("10,2\n"), "10,2,13\n") == 0);
 }
 
 static void test_enable_exact_boolean(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(strcmp(send("21,2,1\n"), "21,2,0\n") == 0);
     CHECK(strcmp(send("21,3,0\n"), "21,3,0\n") == 0);
     CHECK(g_enable_calls == 2);
@@ -296,7 +298,7 @@ static void test_enable_exact_boolean(void) {
 
 static void test_enable_error(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_motors_set_enable_result(MOTOR_ERR_HARDWARE_ERROR);
     CHECK(strcmp(send("21,2,1\n"), "21,2,13\n") == 0);
     CHECK(g_enable_calls == 1);
@@ -304,7 +306,7 @@ static void test_enable_error(void) {
 
 static void test_reset_timer_failure(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_timer_create_fail(true);
     CHECK(strcmp(send("17,2\n"), "17,2,4\n") == 0);
     stub_timer_create_fail(false);
@@ -315,7 +317,7 @@ static void test_reset_timer_failure(void) {
 
 static void test_bootloader_timer_failure(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_timer_create_fail(true);
     CHECK(strcmp(send("22,2\n"), "22,2,4\n") == 0);
 }
@@ -330,9 +332,9 @@ typedef struct {
 
 static const wire_case_t k_wire_cases[] = {
     { "CAPABILITIES", "1,2\n",
-      "1,2,0,EAF,63,16,1000,100000,100000,0,200000\n" },
+      "1,2,0,EAF,575,16,1000,100000,100000,0,200000\n" },
     { "STATE", "2,2\n",
-      "2,2,0,3735928559,0,100000,1,1,1,1,0,0\n" },
+      "2,2,0,3735928559,0,100000,1,1,1,1,0,0,1,20.50,0\n" },
     { "STOP", "10,2\n", "10,2,0\n" },
     { "MOVE", "18,2,-320,100000\n", "18,2,0\n" },
     { "RESET", "17,2\n", "17,2,0\n" },
@@ -343,7 +345,7 @@ static const wire_case_t k_wire_cases[] = {
 static void test_wire_contract(void) {
     for (size_t i = 0; i < sizeof(k_wire_cases) / sizeof(k_wire_cases[0]); i++) {
         reset_session();
-        feed("0,1,2\n", 6); /* handshake */
+        feed("0,1,3\n", 6); /* handshake */
         const char *got = send(k_wire_cases[i].request);
         if (strcmp(got, k_wire_cases[i].expected) != 0) {
             printf("FAIL wire case %s:\n  got:  %s  want: %s",
@@ -358,7 +360,7 @@ static void test_wire_contract(void) {
 
 static void test_cache_precedence_over_range(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     send("18,6,-320,100000\n");
     CHECK(g_move_calls == 1);
     /* A cached id re-sent with different (out-of-range) args answers the
@@ -369,7 +371,7 @@ static void test_cache_precedence_over_range(void) {
 
 static void test_cache_eviction(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     for (int i = 1; i <= 8; i++) {
         char line[32];
         char want[32];
@@ -388,7 +390,7 @@ static void test_cache_eviction(void) {
 
 static void test_rejected_action_replay(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_motors_set_move_result(MOTOR_ERR_BUSY);
     CHECK(strcmp(send("18,6,-320,100000\n"), "18,6,20\n") == 0);
     CHECK(g_move_calls == 1);
@@ -409,7 +411,7 @@ static void dispatch_then_disconnect(void) {
 
 static void test_teardown_mid_handler(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
 
     /* The connection drops (generation advances) after the dispatch begins but
      * before the handler records/sends; both must be dropped. */
@@ -426,7 +428,7 @@ static void test_teardown_mid_handler(void) {
 
 static void test_stale_handshake_not_authorize_new_session(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     CHECK(proto_session_handshake_done());
 
     /* Host disconnects and reconnects: the connection callback (RX task)
@@ -443,7 +445,7 @@ static void test_stale_handshake_not_authorize_new_session(void) {
 
 static void test_old_session_response_dropped(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     dispatch_then_disconnect();
 
     stub_response_clear();
@@ -461,7 +463,7 @@ static void disconnect_after_first_line(void) {
 
 static void test_old_chunk_lines_dropped(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
 
     /* One chunk carries two MOVE lines.  The disconnect lands after the first
      * line is emitted, so the second (stale) line must not be dispatched. */
@@ -479,28 +481,37 @@ static void test_old_chunk_lines_dropped(void) {
 
 static void test_operation_persists_across_teardown(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     send("18,2,-320,100000\n");
     /* op_status is running (1) after the move. */
-    CHECK(strcmp(send("2,3\n"), "2,3,0,3735928559,0,100000,1,1,1,1,0,1\n") == 0);
+    CHECK(strcmp(send("2,3\n"), "2,3,0,3735928559,0,100000,1,1,1,1,0,1,1,20.50,0\n") == 0);
 
     /* Teardown (connection callback) does not reset op_status. */
     stub_conn_generation_bump();
     proto_session_reset();
     proto_frame_reset();
-    send("0,1,2\n");
-    CHECK(strcmp(send("2,4\n"), "2,4,0,3735928559,0,100000,1,1,1,1,0,1\n") == 0);
+    send("0,1,3\n");
+    CHECK(strcmp(send("2,4\n"), "2,4,0,3735928559,0,100000,1,1,1,1,0,1,1,20.50,0\n") == 0);
 }
 
 static void test_transport_failure(void) {
     reset_session();
-    send("0,1,2\n");
+    send("0,1,3\n");
     stub_send_fail(true);
     stub_response_clear();
     /* A refused send drops the response and does not crash. */
     feed("2,3\n", 4);
     CHECK(stub_response_count() == 0);
     stub_send_fail(false);
+}
+
+/* STATE reports the temperature placeholder (0.00) and the sensor fault when
+ * there is no valid reading. */
+static void test_state_temperature_placeholder(void) {
+    reset_session();
+    send("0,1,3\n");
+    stub_ds18b20_set(false, 0.0f, true);
+    CHECK(strcmp(send("2,3\n"), "2,3,0,3735928559,0,100000,1,1,1,1,0,0,0,0.00,1\n") == 0);
 }
 
 int main(void) {
@@ -532,6 +543,7 @@ int main(void) {
     test_reset_timer_failure();
     test_bootloader_timer_failure();
     test_wire_contract();
+    test_state_temperature_placeholder();
     test_cache_precedence_over_range();
     test_cache_eviction();
     test_rejected_action_replay();
