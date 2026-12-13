@@ -10,12 +10,14 @@
  * the dispatcher and handlers compose, and the unit tests exercise directly on
  * the host.
  *
- * The EAF has no float fields, so the float parser and the u64/i32 parsers the
- * mount carries are intentionally absent here.
+ * Response serialization covers the typed fields the EAF emits — unsigned,
+ * signed, enum, bool, text, and (since the temperature sensor) a fixed-decimal
+ * float. The float *request* parser and the u64/i32 parsers the mount carries
+ * are intentionally absent here.
  */
 
 /* Wire protocol version (CSV). */
-#define PROTO_VERSION 2
+#define PROTO_VERSION 3
 
 /* Stable command ids (§5). */
 #define PROTO_CMD_HANDSHAKE      0
@@ -90,6 +92,8 @@ void proto_csv_put_u32(proto_csv_writer_t *w, uint32_t v);
 void proto_csv_put_i64(proto_csv_writer_t *w, int64_t v);
 void proto_csv_put_enum(proto_csv_writer_t *w, int v);
 void proto_csv_put_bool(proto_csv_writer_t *w, bool v);
+/* Append a float field, rounded to `decimals` decimal places (comma-prefixed). */
+void proto_csv_put_f32(proto_csv_writer_t *w, float v, int decimals);
 /* Append a text field (comma-prefixed).  The value is validated (UTF-8, no
  * control bytes, decoded length within `max_decoded`) and percent-encodes the
  * reserved bytes.  On violation the writer is marked over-long and the response

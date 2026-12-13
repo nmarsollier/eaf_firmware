@@ -4,8 +4,11 @@
  * the driver/power/operation figures are read individually (each atomic, but
  * not under one lock, so a transition between reads can leave a momentarily
  * stale combination — strictly more consistent than the old two-request read).
+ * The temperature is read as its own coherent snapshot (ds18b20_get_state).
  */
 #include "proto_internal.h"
+
+#include "ds18b20.h"
 
 /* Three-value fault code (§5.2): latched hardware fault takes precedence over
  * a recoverable power loss. */
@@ -27,6 +30,8 @@ void proto_handle_state(uint32_t id, const proto_csv_field_t *fields, int n) {
     }
 
     MotorsState ms = motors_current_state();
+    Ds18b20State sensor;
+    ds18b20_get_state(&sensor);
 
     char buf[PROTO_RESPONSE_BUF_SIZE];
     proto_csv_writer_t w;
@@ -43,6 +48,9 @@ void proto_handle_state(uint32_t id, const proto_csv_field_t *fields, int n) {
     proto_csv_put_bool(&w, tmc2209_is_initialized());
     proto_csv_put_enum(&w, proto_fault_wire(ms.status));
     proto_csv_put_enum(&w, proto_operation_status());
+    proto_csv_put_bool(&w, sensor.valid);
+    proto_csv_put_f32(&w, sensor.valid ? sensor.temperature_c : 0.0f, 2);
+    proto_csv_put_bool(&w, sensor.fault);
 
     proto_send_writer(&w);
 }

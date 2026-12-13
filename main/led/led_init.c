@@ -23,9 +23,11 @@ void led_init(void) {
         .resolution_hz = LED_RMT_RES_HZ,
         .mem_block_symbols = 64,
         .trans_queue_depth = 4,
-        /* The LED and the STEP channel (motors_rmt.c) share one RMT group
-         * interrupt; its priority is set by the first channel created (this
-         * one) and must match motors' priority 3. */
+        /* The LED, the STEP channel (motors_rmt.c) and the DS18B20 1-wire
+         * channels (onewire_bus RMT) share one RMT group interrupt (the S3 has
+         * a single group); its priority is set by the first channel created
+         * (this one, priority 3) and must match motors' priority 3. The 1-wire
+         * driver leaves the priority unspecified, so it inherits this one. */
         .intr_priority = 3,
     };
     ESP_ERROR_CHECK(rmt_new_tx_channel(&tx_config, &led_tx_chan));
@@ -54,6 +56,10 @@ void led_init(void) {
     }
 
     /* Set the initial NORMAL color; led_set_state() skips it because the default
-     * state is already NORMAL, so the WS2812 would otherwise never light. */
-    led_set_color(LED_NORMAL_R, LED_NORMAL_G, LED_NORMAL_B);
+     * state is already NORMAL, so the WS2812 would otherwise never light.  A
+     * rejected first transmission is recorded so led_update() retries once the
+     * peripheral is available again. */
+    if (led_set_color(LED_NORMAL_R, LED_NORMAL_G, LED_NORMAL_B) == LED_COLOR_REJECTED) {
+        led_mark_unapplied();
+    }
 }

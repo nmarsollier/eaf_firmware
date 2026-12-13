@@ -16,7 +16,7 @@ void proto_init(void);
 
 /*
  * Periodic housekeeping — advance the operation status (running → completed)
- * once the motor stops. Called from the runtime loop, never from a request
+ * once the motor stops. Called from the control task, never from a request
  * handler, so handlers stay pure readers of the cached state.
  */
 void proto_poll(void);

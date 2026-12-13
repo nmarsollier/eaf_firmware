@@ -24,6 +24,10 @@ set(main_srcs
         "motors/motors_stop.c"
         "motors/motors_enable.c"
 
+        "ds18b20/ds18b20_init.c"
+        "ds18b20/ds18b20_read.c"
+        "ds18b20/ds18b20_parse.c"
+
         "buttons/buttons.c"
 
         "runtime/runtime_setup.c"
@@ -60,6 +64,7 @@ idf_component_register(
         "led"
         "tmc"
         "motors"
+        "ds18b20"
         "usb_cdc"
         "proto"
         "buttons"

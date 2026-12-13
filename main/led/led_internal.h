@@ -33,6 +33,10 @@
 #define LED_ERROR_G         64
 #define LED_ERROR_B         0
 
+#define LED_TEMP_FAULT_R    0
+#define LED_TEMP_FAULT_G    0
+#define LED_TEMP_FAULT_B    64
+
 /* ── Shared state ──────────────────────────────────────────── */
 
 extern LedState led_current_state;
@@ -45,13 +49,34 @@ extern SemaphoreHandle_t led_mutex;
 
 /* ── Internal helpers ─────────────────────────────────────── */
 
-/* Set the WS2812 color (RGB). */
-void led_set_color(uint8_t r, uint8_t g, uint8_t b);
+/* Result of an attempt to apply a color to the WS2812. */
+typedef enum {
+    LED_COLOR_REJECTED = 0,  /* rmt_transmit refused the frame (or no channel) */
+    LED_COLOR_PENDING,       /* frame queued, completion not yet confirmed */
+    LED_COLOR_DONE,          /* frame queued and confirmed finished */
+} led_color_result_t;
 
-/* Start / stop the beacon animation (blink, error). */
-void led_beacon_start(void);
+/* Set the WS2812 color (RGB).  Returns one of led_color_result_t: DONE when the
+ * frame finished, PENDING when it was queued but not yet confirmed (or a previous
+ * frame is still in flight), REJECTED when it could not be queued. */
+led_color_result_t led_set_color(uint8_t r, uint8_t g, uint8_t b);
+
+/* Start / stop the beacon animation (blink, in the given color).  Start records
+ * the animation state and returns true (the first blink is applied by
+ * led_beacon_update on the same tick). */
+bool led_beacon_start(uint8_t r, uint8_t g, uint8_t b);
 void led_beacon_stop(void);
+
+/* Advance the beacon animation: set the on/off color for the current phase,
+ * based on elapsed time (no timer callback, no blocking in a callback).  Called
+ * from led_update() in the peripheral task. */
+void led_beacon_update(void);
 
 /* Internal: apply a state transition (green / beacon). Only called from
  * led_update() — not part of the public API. */
 void led_set_state(LedState state);
+
+/* Mark the current state as not-yet-applied, so led_set_state() retries it on the
+ * next led_update() even though the logical state is unchanged.  Used when the
+ * first RMT transmission during led_init() fails. */
+void led_mark_unapplied(void);

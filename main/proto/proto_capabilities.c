@@ -8,10 +8,10 @@
 #include "proto_internal.h"
 
 /* Capability flags, LSB first (§7.3): relative_move, signed_counter, stop,
- * enable, local_buttons, tmc_uart. */
+ * enable, local_buttons, tmc_uart, temperature_sensor. */
 static int proto_capability_flags(void) {
     return (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3)
-         | (1 << 4) | (1 << 5);
+         | (1 << 4) | (1 << 5) | (1 << 9);
 }
 
 void proto_handle_capabilities(uint32_t id, const proto_csv_field_t *fields, int n) {

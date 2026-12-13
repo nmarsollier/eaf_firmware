@@ -13,7 +13,8 @@ STUBS   := stubs
 
 CFLAGS  := -std=c11 -O2 -Wall -Wextra \
            -I$(STUBS) -I$(ROOT)/main -I$(PROTO) \
-           -I$(ROOT)/main/motors -I$(ROOT)/main/tmc -I$(ROOT)/main/config
+           -I$(ROOT)/main/motors -I$(ROOT)/main/tmc -I$(ROOT)/main/config \
+           -I$(ROOT)/main/ds18b20
 
 UBSAN_CFLAGS := $(CFLAGS) -fsanitize=undefined -fno-sanitize-recover=undefined
 
@@ -32,6 +33,17 @@ DISPATCH_SRCS := $(PURE_SRCS) \
                  $(PROTO)/proto_action.c $(PROTO)/proto_operation.c \
                  stubs.c
 
+# Header dependencies (production + stubs): a change to any header recompiles the
+# affected binaries (EAF20).
+HEADERS := \
+  $(PROTO)/proto.h $(PROTO)/proto_line.h $(PROTO)/proto_csv.h \
+  $(PROTO)/proto_internal.h \
+  $(ROOT)/main/config/config.h \
+  $(ROOT)/main/motors/motors.h \
+  $(ROOT)/main/tmc/tmc.h \
+  $(ROOT)/main/ds18b20/ds18b20.h \
+  $(wildcard $(STUBS)/*.h) $(wildcard $(STUBS)/*/*.h)
+
 .PHONY: test ubsan clean
 
 test: test_proto test_dispatch
@@ -42,16 +54,16 @@ ubsan: test_proto_ubsan test_dispatch_ubsan
 	./test_proto_ubsan
 	./test_dispatch_ubsan
 
-test_proto: test_proto.c $(PURE_SRCS) $(PROTO)/proto_line.h $(PROTO)/proto_csv.h
+test_proto: test_proto.c $(PURE_SRCS) $(HEADERS)
 	$(CC) $(CFLAGS) test_proto.c $(PURE_SRCS) -o $@
 
-test_dispatch: test_dispatch.c $(DISPATCH_SRCS) $(PROTO)/proto_internal.h
+test_dispatch: test_dispatch.c $(DISPATCH_SRCS) $(HEADERS)
 	$(CC) $(DISPATCH_CFLAGS) test_dispatch.c $(DISPATCH_SRCS) -o $@
 
-test_proto_ubsan: test_proto.c $(PURE_SRCS) $(PROTO)/proto_line.h $(PROTO)/proto_csv.h
+test_proto_ubsan: test_proto.c $(PURE_SRCS) $(HEADERS)
 	$(CC) $(UBSAN_CFLAGS) test_proto.c $(PURE_SRCS) -o $@
 
-test_dispatch_ubsan: test_dispatch.c $(DISPATCH_SRCS) $(PROTO)/proto_internal.h
+test_dispatch_ubsan: test_dispatch.c $(DISPATCH_SRCS) $(HEADERS)
 	$(CC) $(DISPATCH_UBSAN_CFLAGS) test_dispatch.c $(DISPATCH_SRCS) -o $@
 
 clean:

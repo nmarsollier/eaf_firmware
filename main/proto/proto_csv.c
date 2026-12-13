@@ -217,6 +217,11 @@ void proto_csv_put_bool(proto_csv_writer_t *w, bool v) {
     proto_csv_writer_append(w, "%d", v ? 1 : 0);
 }
 
+void proto_csv_put_f32(proto_csv_writer_t *w, float v, int decimals) {
+    proto_csv_comma(w);
+    proto_csv_writer_append(w, "%.*f", decimals, (double) v);
+}
+
 void proto_csv_put_text(proto_csv_writer_t *w, const char *s, size_t max_decoded) {
     /* Mandatory text fields are never null or empty; refuse the response. */
     if (s == NULL || s[0] == '\0') {

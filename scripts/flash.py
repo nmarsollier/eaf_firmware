@@ -76,7 +76,7 @@ def send_bootloader(port):
                        write_timeout=2, exclusive=True) as connection:
         connection.reset_input_buffer()
 
-        handshake = ("0,%d,2\n" % handshake_id).encode()
+        handshake = ("0,%d,3\n" % handshake_id).encode()
         if connection.write(handshake) != len(handshake):
             raise FlashError("incomplete handshake write")
         deadline = time.monotonic() + 2

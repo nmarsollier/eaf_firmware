@@ -65,7 +65,7 @@ class FlashTests(unittest.TestCase):
 
     def test_command_ack_and_rejection(self):
         for ok in (True, False):
-            handshake_response = "0,1,0,2,1,eaf,0.1.0,383890973"
+            handshake_response = "0,1,0,3,1,eaf,0.1.0,383890973"
             bootloader_response = "22,2,0" if ok else "22,2,1"
             lines = iter([handshake_response, bootloader_response])
             connection = Mock()
@@ -82,11 +82,11 @@ class FlashTests(unittest.TestCase):
                 serial.assert_called_once()
                 writes = connection.write.call_args_list
                 self.assertEqual(len(writes), 2)
-                self.assertEqual(writes[0].args[0].decode(), "0,1,2\n")
+                self.assertEqual(writes[0].args[0].decode(), "0,1,3\n")
                 self.assertEqual(writes[1].args[0].decode(), "22,2\n")
 
     def test_handshake_rejection_aborts(self):
-        lines = iter(["0,1,3,2"])
+        lines = iter(["0,1,3,3"])
         connection = Mock()
         connection.write.side_effect = len
         with patch.object(flash.serial, "Serial") as serial, \

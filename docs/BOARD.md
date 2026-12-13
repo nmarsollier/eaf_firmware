@@ -64,8 +64,10 @@ Broken-out GPIOs: GP1–GP13 (plus UART0 TX/RX). The native USB D+/D- pins
 
 - TMC2209 (single-wire UART + EN): EN=GPIO7, TX=GPIO6 (1 kΩ to PDN_UART),
   RX=GPIO5, STEP=GPIO2, DIR=GPIO1.
-- Focuser enable button: push-to-GND on GPIO4.
+- Focuser enable button: push-to-GND on GPIO8.
+- DS18B20 temperature sensor (1-wire): data on GPIO13, internal pull-up enabled
+  (an external ~4.7 kΩ pull-up to 3.3 V is recommended).
 - Status LED: onboard RGB (WS2812) on GPIO48, driven via RMT (green = healthy,
-  green beacon = fault).
+  blue = manual, green beacon = motor fault, blue beacon = temperature fault).
 - USB CDC-ACM: native USB on the USB-C connector (GPIO19/20), driven by TinyUSB.
 - Flash size: 4 MB → `CONFIG_ESPTOOLPY_FLASHSIZE="4MB"`.

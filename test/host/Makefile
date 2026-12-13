@@ -23,17 +23,22 @@ MOTORS_SRC := \
   main/motors/motors_stop.c \
   main/motors/motors_transition.c
 
+# Header dependencies: a change to any production or stub header recompiles the
+# affected binaries (EAF20).
+HEADERS := \
+  main/config/config.h \
+  main/motors/motors.h \
+  main/motors/motors_internal.h \
+  $(wildcard test/host/include/*.h) \
+  $(wildcard test/host/include/*/*.h)
+
 BIN := test/host/test_motors
 UBSAN_BIN := test/host/test_motors_ubsan
 
-$(BIN): $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c \
-        test/host/include/freertos/FreeRTOS.h test/host/include/driver/rmt_tx.h \
-        test/host/include/driver/gpio.h test/host/include/tmc.h
+$(BIN): $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c $(HEADERS)
 	$(CC) $(CFLAGS) -o $@ $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c
 
-$(UBSAN_BIN): $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c \
-        test/host/include/freertos/FreeRTOS.h test/host/include/driver/rmt_tx.h \
-        test/host/include/driver/gpio.h test/host/include/tmc.h
+$(UBSAN_BIN): $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c $(HEADERS)
 	$(CC) $(CFLAGS) -fsanitize=undefined -fno-sanitize-recover=undefined \
 	    -o $@ $(MOTORS_SRC) test/host/stubs.c test/host/test_motors.c
 
